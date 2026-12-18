@@ -73,11 +73,11 @@ npm run shop
 npm run shop:fixed
 ```
 
-Start the local web UI on `http://127.0.0.1:4180` (it binds to `127.0.0.1` by default; set `HOST=0.0.0.0` to listen on another interface):
+Start the local web UI on `http://127.0.0.1:4180` (it binds to `127.0.0.1` by default; set `HOST=0.0.0.0` to listen on another interface). The Host/Origin check accepts only `localhost`, `127.0.0.1` and `[::1]` by default; when you expose the server, list the hostnames or IP addresses you browse it through in `PROVENBUG_ALLOWED_HOSTS` (comma-separated):
 
 ```bash
 npm run web
-HOST=0.0.0.0 npm run web
+HOST=0.0.0.0 PROVENBUG_ALLOWED_HOSTS=192.168.1.20,shop.local npm run web
 ```
 
 CLI examples:

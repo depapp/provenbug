@@ -76,6 +76,19 @@ function normalizeConfiguredHost(host: string): string {
   return trimmed;
 }
 
+function isWildcardHost(host: string): boolean {
+  const trimmed = host.trim().toLowerCase();
+  const unbracketed = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  return unbracketed === '0.0.0.0' || unbracketed === '::';
+}
+
+function parseAllowedHosts(value: string): string[] {
+  return value
+    .split(',')
+    .map((entry) => normalizeConfiguredHost(entry))
+    .filter((entry) => entry.length > 0);
+}
+
 function hostnameFromHostHeader(value: string): string | null {
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) return null;
@@ -165,8 +178,16 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       });
     });
   const allowedHostnames = new Set(['localhost', '127.0.0.1', '[::1]']);
-  const configuredHost = normalizeConfiguredHost(options.host ?? process.env.HOST ?? '');
+  const rawHost = options.host ?? process.env.HOST ?? '';
+  const configuredHost = normalizeConfiguredHost(rawHost);
   if (configuredHost) allowedHostnames.add(configuredHost);
+  const extraAllowedHosts = parseAllowedHosts(process.env.PROVENBUG_ALLOWED_HOSTS ?? '');
+  for (const host of extraAllowedHosts) allowedHostnames.add(host);
+  if (isWildcardHost(rawHost) && extraAllowedHosts.length === 0) {
+    console.log(
+      'HOST is a wildcard address; only loopback names are accepted until PROVENBUG_ALLOWED_HOSTS lists comma-separated hostnames or IPs to allow.',
+    );
+  }
   const postAllow = options.postAllow ?? process.env.PROVENBUG_POST_ALLOW ?? '';
   const githubToken = options.githubToken ?? process.env.GITHUB_TOKEN;
   const issueFetcher =

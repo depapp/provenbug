@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ActionRecord } from '../src/browser.js';
 import { GitHubRateLimitError, type IssueDetails } from '../src/github.js';
 import type { ProgressEvent, ReproResult } from '../src/run.js';
@@ -541,6 +541,67 @@ describe('server security', () => {
     }
   });
 
+
+  it('allows extra Host and Origin names from PROVENBUG_ALLOWED_HOSTS', async () => {
+    const previous = process.env.PROVENBUG_ALLOWED_HOSTS;
+    process.env.PROVENBUG_ALLOWED_HOSTS = '192.168.1.50, shop.internal';
+    const fake = makeFakeRunner();
+    const runServer = createProvenBugServer({ runner: fake.runner, host: '0.0.0.0' });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const port = (runServer.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}`;
+    const body = JSON.stringify({ url: 'http://127.0.0.1:4173', report: 'bug' });
+    try {
+      for (const host of ['192.168.1.50', 'shop.internal']) {
+        const page = await rawRequest(url, '/', { headers: { Host: `${host}:${port}` } });
+        expect(page.status).toBe(200);
+        const post = await rawRequest(url, '/api/runs', {
+          method: 'POST',
+          headers: {
+            Host: `${host}:${port}`,
+            Origin: `http://${host}:${port}`,
+            'Content-Type': 'application/json',
+          },
+          body,
+        });
+        expect(post.status).toBe(201);
+      }
+      const evil = await rawRequest(url, '/', { headers: { Host: `evil.example:${port}` } });
+      expect(evil.status).toBe(403);
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+      if (previous === undefined) delete process.env.PROVENBUG_ALLOWED_HOSTS;
+      else process.env.PROVENBUG_ALLOWED_HOSTS = previous;
+    }
+  });
+
+  it('logs a startup hint when HOST is a wildcard address and PROVENBUG_ALLOWED_HOSTS is unset', () => {
+    const previous = process.env.PROVENBUG_ALLOWED_HOSTS;
+    delete process.env.PROVENBUG_ALLOWED_HOSTS;
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+    try {
+      createProvenBugServer({ host: '0.0.0.0' });
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain('PROVENBUG_ALLOWED_HOSTS');
+      expect(logs[0]).toContain('loopback');
+
+      logs.length = 0;
+      createProvenBugServer({ host: '127.0.0.1' });
+      expect(logs).toHaveLength(0);
+
+      process.env.PROVENBUG_ALLOWED_HOSTS = 'shop.internal';
+      createProvenBugServer({ host: '0.0.0.0' });
+      expect(logs).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      if (previous === undefined) delete process.env.PROVENBUG_ALLOWED_HOSTS;
+      else process.env.PROVENBUG_ALLOWED_HOSTS = previous;
+    }
+  });
 
   it('keeps only the latest screenshot and non-screenshot events after a run finishes', async () => {
     const firstScreenshot = `data:image/png;base64,${Buffer.from('first').toString('base64')}`;
