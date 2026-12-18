@@ -1697,8 +1697,10 @@ function buildTraceRows(detail) {
   const offsetOf = (at) => Math.max(0, (typeof at === 'number' ? at : firstAt) - firstAt);
   const startEvent = events.find((event) => event.type === 'start');
   const report = detail.report || startEvent?.report || detail.meta?.report || '';
-  const stepEvents = events.filter((event) => event.type === 'step');
-  const firstStep = stepEvents[0];
+  const stepEvents = events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => event.type === 'step');
+  const firstStep = stepEvents[0]?.event;
   const firstStepStart = firstStep ? Math.max(0, offsetOf(firstStep.at) - (Number(firstStep.ms) || 0)) : null;
   const lastEventAt = events.length ? events[events.length - 1].at : null;
   const reportEnd = firstStepStart ?? offsetOf(lastEventAt ?? firstAt);
@@ -1719,13 +1721,13 @@ function buildTraceRows(detail) {
     screenshot: '',
   });
 
-  for (const event of stepEvents) {
+  for (const { event, index } of stepEvents) {
     const meta = stepKind(event.tool);
     const ms = Math.max(0, Number(event.ms) || 0);
     const end = offsetOf(event.at);
     const start = Math.max(0, end - ms);
     rows.push({
-      id: `step-${event.step}-${event.actionNumber ?? 'x'}`,
+      id: `step-${index}`,
       kind: meta.kind,
       kindLabel: meta.label,
       color: meta.color,
