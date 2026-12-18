@@ -1,0 +1,30 @@
+{
+  "name": "provenbug",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "provenbug": "bin/provenbug.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "repro": "tsx src/cli.ts repro",
+    "shop": "node demo/shop/server.js",
+    "shop:fixed": "node demo/shop/server.js --fixed",
+    "web": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@playwright/test": "^1.49.0",
+    "playwright": "^1.49.0",
+    "tsx": "^4.19.0"
+  },
+  "devDependencies": {
+    "@fontsource/geist-mono": "^5.3.1",
+    "@fontsource/geist-sans": "^5.3.1",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  },
+  "license": "MIT"
+}

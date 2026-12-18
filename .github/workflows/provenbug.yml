@@ -1,0 +1,39 @@
+name: ProvenBug repro
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  repro:
+    if: github.event.label.name == 'repro'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Install Chromium
+        run: npx playwright install chromium --with-deps
+      - uses: ./
+        with:
+          url: http://127.0.0.1:4173
+          start-command: npm run shop
+          fireworks-api-key: ${{ secrets.FIREWORKS_API_KEY }}
+          model: auto
+      - name: Upload ProvenBug artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provenbug-${{ github.event.issue.number }}
+          path: |
+            provenbug-out/repro.spec.ts
+            provenbug-out/screenshot.png
+            provenbug-out/result.json
+          if-no-files-found: ignore

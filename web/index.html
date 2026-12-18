@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ProvenBug</title>
+  <meta name="description" content="Turn a bug report into a failing Playwright test." />
+  <script>
+    try {
+      var stored = localStorage.getItem('provenbug.theme');
+      var theme = stored === 'dark' || stored === 'light'
+        ? stored
+        : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.dataset.theme = theme;
+    } catch (error) {
+      document.documentElement.dataset.theme = 'light';
+    }
+  </script>
+  <link rel="preload" href="/fonts/geist-sans-400.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/geist-sans-500.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="Sidebar">
+      <div class="sidebar-head">
+        <a class="brand" href="#/new" aria-label="ProvenBug home">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">ProvenBug</span>
+        </a>
+        <button type="button" class="icon-button collapse-button" id="collapse-sidebar" aria-label="Collapse sidebar" title="Collapse sidebar"></button>
+      </div>
+
+      <div class="sidebar-search">
+        <button type="button" class="search-trigger" id="sidebar-search" aria-label="Search">
+          <span class="search-trigger-icon" aria-hidden="true"></span>
+          <span class="search-trigger-label">Search</span>
+          <kbd class="kbd">/</kbd>
+        </button>
+      </div>
+
+      <nav class="nav-main" aria-label="Main">
+        <a class="nav-item" href="#/new" data-nav="new">
+          <span class="nav-icon" aria-hidden="true"></span>
+          <span class="nav-label">New run</span>
+        </a>
+        <a class="nav-item" href="#/runs" data-nav="runs">
+          <span class="nav-icon" aria-hidden="true"></span>
+          <span class="nav-label">Runs</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button type="button" class="nav-item" id="dark-toggle" aria-pressed="false">
+          <span class="nav-icon" aria-hidden="true"></span>
+          <span class="nav-label">Dark mode</span>
+        </button>
+        <a class="nav-item" href="https://github.com/depapp/provenbug" target="_blank" rel="noreferrer">
+          <span class="nav-icon" aria-hidden="true"></span>
+          <span class="nav-label">GitHub</span>
+        </a>
+        <a class="nav-item" href="https://github.com/depapp/provenbug#how-it-works" target="_blank" rel="noreferrer">
+          <span class="nav-icon" aria-hidden="true"></span>
+          <span class="nav-label">Help</span>
+        </a>
+        <div class="sidebar-footer">
+          <span class="footer-disc" aria-hidden="true"></span>
+          <span class="footer-text">
+            <span class="footer-title">Fireworks Nexus</span>
+            <span class="footer-sub" id="model-name">auto</span>
+          </span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-scroll" id="main-scroll">
+      <div id="view" class="view"></div>
+    </div>
+  </div>
+
+  <nav class="mobile-nav" aria-label="Main">
+    <a class="mobile-tab" href="#/new" data-nav="new" aria-label="New run">
+      <span class="mobile-tab-icon" aria-hidden="true"></span>
+    </a>
+    <a class="mobile-tab" href="#/runs" data-nav="runs" aria-label="Runs">
+      <span class="mobile-tab-icon" aria-hidden="true"></span>
+    </a>
+    <button type="button" class="mobile-tab" id="mobile-dark-toggle" aria-label="Dark mode" aria-pressed="false">
+      <span class="mobile-tab-icon" aria-hidden="true"></span>
+    </button>
+    <a class="mobile-tab" href="https://github.com/depapp/provenbug" target="_blank" rel="noreferrer" aria-label="GitHub">
+      <span class="mobile-tab-icon" aria-hidden="true"></span>
+    </a>
+    <a class="mobile-tab" href="https://github.com/depapp/provenbug#how-it-works" target="_blank" rel="noreferrer" aria-label="Help">
+      <span class="mobile-tab-icon" aria-hidden="true"></span>
+    </a>
+  </nav>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
