@@ -401,6 +401,7 @@ function setActiveTab(tab) {
 function resetRunView() {
   clearChipTimers();
   timeline.textContent = '';
+  timeline.scrollTop = 0;
   timelineCount.textContent = '0 steps';
   timelineEmpty.hidden = false;
   clearScreenshot();
@@ -514,6 +515,7 @@ function addStep(event) {
 
   item.append(badge, main);
   timeline.appendChild(item);
+  timeline.scrollTop = timeline.scrollHeight;
   timelineCount.textContent = `${timeline.children.length} step${timeline.children.length === 1 ? '' : 's'}`;
 }
 

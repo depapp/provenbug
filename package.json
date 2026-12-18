@@ -4,23 +4,25 @@
   "private": true,
   "type": "module",
   "bin": {
-    "provenbug": "src/cli.ts"
+    "provenbug": "bin/provenbug.mjs"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "repro": "tsx src/cli.ts repro",
     "shop": "node demo/shop/server.js",
+    "shop:fixed": "node demo/shop/server.js --fixed",
     "web": "tsx src/server.ts"
   },
   "dependencies": {
     "@playwright/test": "^1.49.0",
-    "playwright": "^1.49.0"
+    "playwright": "^1.49.0",
+    "tsx": "^4.19.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^2.1.0"
-  }
+  },
+  "license": "MIT"
 }

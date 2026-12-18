@@ -1,7 +1,7 @@
 import http from 'node:http';
 
-const port = Number(process.env.PORT) || 4173;
 const fixed = process.env.FIXED === '1' || process.env.FIXED === 'true' || process.argv.includes('--fixed');
+const port = Number(process.env.PORT) || (fixed ? 4174 : 4173);
 
 const products = {
   widget: { id: 'widget', name: 'Widget', price: 5 },

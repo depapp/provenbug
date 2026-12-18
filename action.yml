@@ -1,0 +1,57 @@
+name: ProvenBug
+description: Reproduce a GitHub issue in a browser and post a failing Playwright test
+inputs:
+  url:
+    description: URL of the running app
+    required: true
+  start-command:
+    description: Shell command that starts the app in the background
+    required: false
+    default: ''
+  fireworks-api-key:
+    description: Fireworks API key used to call the model
+    required: true
+  model:
+    description: Model name, or auto for the Fireworks Nexus router
+    required: false
+    default: auto
+runs:
+  using: composite
+  steps:
+    - name: Install ProvenBug dependencies
+      shell: bash
+      run: |
+        if [ ! -d "${{ github.action_path }}/node_modules" ]; then
+          (cd "${{ github.action_path }}" && npm ci && npx playwright install chromium --with-deps)
+        fi
+    - name: Start app
+      if: inputs.start-command != ''
+      shell: bash
+      run: |
+        nohup bash -c "${{ inputs.start-command }}" > "$RUNNER_TEMP/app.log" 2>&1 &
+        echo $! > "$RUNNER_TEMP/app.pid"
+    - name: Wait for app
+      shell: bash
+      run: |
+        for attempt in $(seq 1 60); do
+          if curl -fsS "${{ inputs.url }}" >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "App did not become ready at ${{ inputs.url }}" >&2
+        cat "$RUNNER_TEMP/app.log" >&2 || true
+        exit 1
+    - name: Run ProvenBug
+      shell: bash
+      env:
+        FIREWORKS_API_KEY: ${{ inputs.fireworks-api-key }}
+        PROVENBUG_MODEL: ${{ inputs.model }}
+        GITHUB_TOKEN: ${{ github.token }}
+        PROVENBUG_POST_ALLOW: ${{ github.repository }}
+      run: |
+        node "${{ github.action_path }}/bin/provenbug.mjs" repro \
+          --url "${{ inputs.url }}" \
+          --issue "${{ github.repository }}#${{ github.event.issue.number }}" \
+          --post \
+          --out provenbug-out

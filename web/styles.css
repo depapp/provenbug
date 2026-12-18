@@ -69,6 +69,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--text);
+  white-space: nowrap;
 }
 
 .brand-mark::before {
@@ -187,10 +188,6 @@ body {
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  grid-template-areas:
-    "form screenshot"
-    "report screenshot"
-    "timeline result";
   gap: 14px;
   align-items: start;
   max-width: 1500px;
@@ -198,7 +195,10 @@ body {
   padding: 14px 16px 48px;
 }
 
-.layout > * {
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -1113,9 +1113,50 @@ textarea:disabled {
     gap: 10px;
   }
 
+  .col {
+    display: contents;
+  }
+
+  button,
+  summary {
+    min-height: 40px;
+  }
+
+  .preset {
+    padding: 8px 12px;
+  }
+
+  .primary {
+    padding: 10px 16px;
+  }
+
+  .tab {
+    padding: 8px 12px;
+  }
+
+  .copy-btn {
+    padding: 8px 12px;
+  }
+
+  .step summary,
+  .comment-raw summary {
+    display: flex;
+    align-items: center;
+  }
+
+  .issue-repo[href] {
+    display: flex;
+    align-items: center;
+    min-height: 40px;
+  }
+
   .topbar {
     padding: 9px 12px;
-    gap: 8px;
+    gap: 6px;
+  }
+
+  .brand {
+    flex-shrink: 0;
   }
 
   .brand-sub {
@@ -1123,12 +1164,25 @@ textarea:disabled {
   }
 
   .topbar-status {
-    gap: 10px;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .phase-wrap {
+    flex: 0 1 auto;
+    min-width: 0;
   }
 
   .phase {
-    max-width: 130px;
+    max-width: 100%;
+    padding: 3px 7px;
     font-size: 10px;
+  }
+
+  .timer-wrap {
+    flex-shrink: 0;
   }
 
   .timer {
@@ -1164,6 +1218,15 @@ textarea:disabled {
 
   .step-meta {
     white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .code {
+    overflow-x: hidden;
+  }
+
+  .code code {
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 }

@@ -25,6 +25,7 @@
   </header>
 
   <main class="layout">
+    <div class="col col-left">
     <form class="panel form-panel" id="run-form" novalidate>
       <h1 class="panel-title">New run</h1>
       <label class="field">
@@ -72,6 +73,18 @@
       <pre class="issue-body" id="issue-body">Pick a preset or paste a report to get started.</pre>
     </article>
 
+    <section class="panel timeline-panel" aria-label="Step timeline">
+      <div class="panel-head">
+        <h2 class="panel-title">Timeline</h2>
+        <span class="timeline-count" id="timeline-count">0 steps</span>
+      </div>
+      <ol class="timeline" id="timeline"></ol>
+      <p class="empty-note" id="timeline-empty">Agent steps will stream here.</p>
+    </section>
+
+    </div>
+
+    <div class="col col-right">
     <section class="panel screenshot-panel" aria-label="Live browser screenshot">
       <div class="panel-head">
         <h2 class="panel-title">Live browser</h2>
@@ -84,15 +97,6 @@
           <span>Waiting for the first frame…</span>
         </div>
       </div>
-    </section>
-
-    <section class="panel timeline-panel" aria-label="Step timeline">
-      <div class="panel-head">
-        <h2 class="panel-title">Timeline</h2>
-        <span class="timeline-count" id="timeline-count">0 steps</span>
-      </div>
-      <ol class="timeline" id="timeline"></ol>
-      <p class="empty-note" id="timeline-empty">Agent steps will stream here.</p>
     </section>
 
     <section class="panel result-panel" id="result-panel" aria-label="Result">
@@ -152,6 +156,7 @@
       <p class="error" id="run-error" hidden></p>
       <p class="empty-note" id="result-empty">Verdict, generated test and verification runs appear here.</p>
     </section>
+    </div>
   </main>
 
   <script type="module" src="/app.js"></script>

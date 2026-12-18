@@ -438,6 +438,8 @@ describe('server routes', () => {
     expect(html).toContain('id="result-comment"');
     expect(html).toContain('id="post-comment-button"');
     expect(html).toContain('screenshot-placeholder-mark');
+    expect(html).toContain('class="col col-left"');
+    expect(html).toContain('class="col col-right"');
 
     const css = await fetch(`${baseUrl}/styles.css`);
     expect(css.status).toBe(200);
@@ -459,10 +461,13 @@ describe('server routes', () => {
     expect(jsText).toContain('/post');
     expect(jsText).toContain('renderMarkdown');
     expect(jsText).toContain("case 'screenshot'");
+    expect(jsText).toContain('timeline.scrollTop = timeline.scrollHeight');
     const cssText = await (await fetch(`${baseUrl}/styles.css`)).text();
     expect(cssText).toContain('[hidden]');
     expect(cssText).toContain('display: none !important');
     expect(cssText).toContain('#screenshot');
+    expect(cssText).toContain('display: contents');
+    expect(cssText).toContain('min-height: 40px');
   });
 });
 
