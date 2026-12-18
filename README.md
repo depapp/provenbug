@@ -80,6 +80,8 @@ npm run web
 HOST=0.0.0.0 PROVENBUG_ALLOWED_HOSTS=192.168.1.20,shop.local npm run web
 ```
 
+The web UI has three hash routes: **New run** (`#/new`) with the form, live issue preview and example cards; **Runs** (`#/runs`) with session stats, filters, search and a runs table; and **Run detail** (`#/runs/:id`) with a live trace waterfall, a step inspector (browser screenshot, observation, matcher error), the generated test with the failing assertion highlighted, expected vs observed, and the issue comment preview/copy/post flow. A dark mode toggle is persisted in localStorage and follows `prefers-color-scheme` by default; on phones the sidebar becomes a bottom tab bar. `GET /api/runs` lists the retained runs and `GET /api/config` returns the configured model and post allow-list (never keys).
+
 CLI examples:
 
 ```bash
@@ -116,7 +118,7 @@ PROVENBUG_POST_ALLOW=owner/repo GITHUB_TOKEN=... \
 demo/todomvc/serve.sh
 ```
 
-The web UI's **Real issues** presets fill in these URLs and issue references.
+The web UI's **Real issues** examples fill in these URLs and issue references; the **Demo shop** examples fill in the reports and shop URLs.
 
 ## Models and Fireworks Nexus
 
@@ -166,7 +168,7 @@ npm run typecheck # tsc --noEmit
 - `comment.ts` — formats the GitHub issue comment for proven, unproven and not-reproduced results.
 - `github.ts` — issue references, GitHub issue fetch, posting allow-list and comment posting.
 - `cli.ts` — the `provenbug repro` CLI.
-- `server.ts` + `web/` — local web UI with SSE streaming, live screenshots and result tabs.
+- `server.ts` + `web/` — local web UI with SSE streaming, live trace waterfall, step inspector, proof tabs, dark mode, phone layout and Geist fonts; `GET /api/runs` and `GET /api/config` back the runs list and sidebar.
 
 `demo/shop/` has the dependency-free buggy shop (`npm run shop`, fixed with `npm run shop:fixed`) and its four reports in `demo/shop/BUGS.md`. `demo/todomvc/` has the real-issue serving script and notes.
 

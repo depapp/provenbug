@@ -62,7 +62,7 @@ export interface ReproResult {
   comment?: string;
 }
 
-export type ProgressEvent =
+export type ProgressEvent = (
   | { type: 'start'; url: string; report: string; issue?: IssueDetails; post?: PostingPermission }
   | { type: 'phase'; phase: Phase; run?: number; total?: number }
   | {
@@ -84,7 +84,8 @@ export type ProgressEvent =
   | { type: 'screenshot'; screenshot: string }
   | { type: 'fixed'; passes: boolean; seconds: number }
   | { type: 'error'; message: string }
-  | { type: 'verdict'; result: ReproResult };
+  | { type: 'verdict'; result: ReproResult }
+) & { at?: number };
 
 export interface RunOptions {
   url: string;

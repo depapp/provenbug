@@ -378,10 +378,14 @@ describe('server routes', () => {
     const notFoundShotEarly = await fetch(`${baseUrl}/api/runs/does-not-exist/screenshot.png`);
     expect(notFoundShotEarly.status).toBe(404);
 
-    const wrongMethod = await fetch(`${baseUrl}/api/runs`);
+    const wrongMethod = await fetch(`${baseUrl}/api/runs`, { method: 'PUT' });
     expect(wrongMethod.status).toBe(405);
+    const wrongConfig = await fetch(`${baseUrl}/api/config`, { method: 'POST' });
+    expect(wrongConfig.status).toBe(405);
     const wrongEvents = await fetch(`${baseUrl}/api/runs/some-id/events`, { method: 'POST' });
     expect(wrongEvents.status).toBe(405);
+    const missingRun = await fetch(`${baseUrl}/api/runs/does-not-exist`);
+    expect(missingRun.status).toBe(404);
 
     const unknownPath = await fetch(`${baseUrl}/api/nope`);
     expect(unknownPath.status).toBe(404);
@@ -416,56 +420,150 @@ describe('server routes', () => {
       expect(spec.expected).toBe('Total drops to $0.00');
       expect(spec.actual).toBe('Total stays $5.00');
       const verifying = events[4] as Extract<ProgressEvent, { type: 'phase' }>;
-      expect(verifying).toEqual({ type: 'phase', phase: 'verifying', run: 1, total: 3 });
+      expect(verifying).toMatchObject({ type: 'phase', phase: 'verifying', run: 1, total: 3 });
+      for (const event of events) {
+        expect(typeof event.at).toBe('number');
+      }
     } finally {
       runServer.closeAllConnections?.();
       await new Promise<void>((resolve) => runServer.close(() => resolve()));
     }
   });
 
-  it('serves the web UI static files', async () => {
+  it('serves the web UI static files and fonts', async () => {
     const index = await fetch(`${baseUrl}/`);
     expect(index.status).toBe(200);
     expect(index.headers.get('content-type')).toContain('text/html');
     const html = await index.text();
     expect(html).toContain('<!doctype html>');
-    expect(html).toContain('id="timer"');
-    expect(html).toContain('id="phase"');
-    expect(html).toContain('id="presets"');
-    expect(html).toContain('id="issue-ref"');
-    expect(html).toContain('id="result-comment"');
-    expect(html).toContain('id="post-comment-button"');
-    expect(html).toContain('screenshot-placeholder-mark');
-    expect(html).toContain('class="col col-left"');
-    expect(html).toContain('class="col col-right"');
+    expect(html).toContain('id="view"');
+    expect(html).toContain('id="sidebar"');
+    expect(html).toContain('id="collapse-sidebar"');
+    expect(html).toContain('id="dark-toggle"');
+    expect(html).toContain('id="mobile-dark-toggle"');
+    expect(html).toContain('id="model-name"');
+    expect(html).toContain('Fireworks Nexus');
+    expect(html).toContain('class="mobile-nav"');
 
     const css = await fetch(`${baseUrl}/styles.css`);
     expect(css.status).toBe(200);
     expect(css.headers.get('content-type')).toContain('text/css');
-    expect(await css.text()).toContain(':root');
+    const cssText = await css.text();
+    expect(cssText).toContain(':root');
+    expect(cssText).toContain('[hidden]');
+    expect(cssText).toContain('display: none !important');
+    expect(cssText).toContain('@font-face');
+    expect(cssText).toContain('--background: #fff');
+    expect(cssText).toContain("[data-theme='dark']");
+    expect(cssText).toContain('--ring');
+    expect(cssText).toContain('prefers-reduced-motion');
+    expect(cssText).toContain('.trace-bar');
+    expect(cssText).toContain('max-width: 767px');
 
     const js = await fetch(`${baseUrl}/app.js`);
     expect(js.status).toBe(200);
     expect(js.headers.get('content-type')).toContain('text/javascript');
     const jsText = await js.text();
     expect(jsText).toContain('PRESETS');
-    expect(jsText).toContain("case 'phase'");
-    expect(jsText).toContain("badge.textContent = 'Repair'");
-    expect(jsText).toContain('probe.onerror');
-    expect(jsText).toContain('renderConclusion');
     expect(jsText).toContain('Real issues');
     expect(jsText).toContain('Demo shop');
     expect(jsText).toContain('/api/issue?ref=');
     expect(jsText).toContain('/post');
     expect(jsText).toContain('renderMarkdown');
-    expect(jsText).toContain("case 'screenshot'");
-    expect(jsText).toContain('timeline.scrollTop = timeline.scrollHeight');
-    const cssText = await (await fetch(`${baseUrl}/styles.css`)).text();
-    expect(cssText).toContain('[hidden]');
-    expect(cssText).toContain('display: none !important');
-    expect(cssText).toContain('#screenshot');
-    expect(cssText).toContain('display: contents');
-    expect(cssText).toContain('min-height: 40px');
+    expect(jsText).toContain('new EventSource(');
+    expect(jsText).toContain('applyDetailEvent');
+    expect(jsText).toContain('data-action="proof-tab"');
+    expect(jsText).toContain('localStorage');
+
+    for (const font of [
+      '/fonts/geist-sans-400.woff2',
+      '/fonts/geist-sans-500.woff2',
+      '/fonts/geist-sans-600.woff2',
+      '/fonts/geist-mono-400.woff2',
+      '/fonts/geist-mono-500.woff2',
+      '/fonts/geist-mono-600.woff2',
+    ]) {
+      const response = await fetch(`${baseUrl}${font}`);
+      expect(response.status, font).toBe(200);
+      expect(response.headers.get('content-type')).toBe('font/woff2');
+      expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+    }
+    const license = await fetch(`${baseUrl}/fonts/Geist-LICENSE.txt`);
+    expect(license.status).toBe(200);
+    expect(await license.text()).toContain('SIL Open Font License');
+  });
+
+  it('serves config without keys and lists retained run summaries', async () => {
+    const previousModel = process.env.PROVENBUG_MODEL;
+    process.env.PROVENBUG_MODEL = 'test-model';
+    const fake = makeFakeRunner();
+    const runServer = createProvenBugServer({
+      runner: fake.runner,
+      postAllow: 'tastejs/todomvc, demo/shop',
+      githubToken: 'secret-token',
+    });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(runServer.address() as { port: number }).port}`;
+    try {
+      const configResponse = await fetch(`${url}/api/config`);
+      expect(configResponse.status).toBe(200);
+      const configText = await configResponse.text();
+      expect(configText).not.toContain('secret-token');
+      const config = JSON.parse(configText) as { model: string; postAllow: string[] };
+      expect(config.model).toBe('test-model');
+      expect(config.postAllow).toEqual(['tastejs/todomvc', 'demo/shop']);
+
+      const empty = await fetch(`${url}/api/runs`);
+      expect(empty.status).toBe(200);
+      expect(await empty.json()).toEqual({ runs: [] });
+
+      const created = await postRunFor(url, {
+        url: 'http://127.0.0.1:4173',
+        report: 'Coupon applied twice\n\nMore detail',
+        fixedUrl: 'http://127.0.0.1:4174',
+        title: 'Coupon applied twice',
+      });
+      expect(created.status).toBe(201);
+      const { id } = (await created.json()) as { id: string };
+      expect(id).toMatch(/^run_[0-9a-f]{8}$/);
+      await fake.completion;
+
+      const listResponse = await fetch(`${url}/api/runs`);
+      const list = (await listResponse.json()) as { runs: Array<Record<string, unknown>> };
+      expect(list.runs).toHaveLength(1);
+      expect(list.runs[0]).toMatchObject({
+        id,
+        title: 'Coupon applied twice',
+        url: 'http://127.0.0.1:4173',
+        status: 'proven',
+        tokens: 1200,
+        cost: 0.004,
+      });
+      expect(typeof list.runs[0]?.startedAt).toBe('string');
+      expect(typeof list.runs[0]?.seconds).toBe('number');
+
+      const detailResponse = await fetch(`${url}/api/runs/${id}`);
+      expect(detailResponse.status).toBe(200);
+      const detail = (await detailResponse.json()) as Record<string, unknown>;
+      expect(detail).toMatchObject({
+        id,
+        title: 'Coupon applied twice',
+        report: 'Coupon applied twice\n\nMore detail',
+        fixedUrl: 'http://127.0.0.1:4174',
+      });
+
+      const badTitle = await postRunFor(url, {
+        url: 'http://127.0.0.1:4173',
+        report: 'bug',
+        title: 123,
+      });
+      expect(badTitle.status).toBe(400);
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+      if (previousModel === undefined) delete process.env.PROVENBUG_MODEL;
+      else process.env.PROVENBUG_MODEL = previousModel;
+    }
   });
 });
 

@@ -37,10 +37,12 @@ export interface ServerOptions {
   postAllow?: string;
   githubToken?: string;
   host?: string;
+  model?: string;
 }
 
 interface RunState {
   id: string;
+  title?: string;
   url: string;
   report: string;
   fixedUrl?: string;
@@ -52,6 +54,26 @@ interface RunState {
   result?: ReproResult;
   error?: string;
   done: boolean;
+  createdAt: number;
+  finishedAt?: number;
+}
+
+type RunStatus = 'running' | 'proven' | 'not_reproduced' | 'unproven';
+
+interface RunSummary {
+  id: string;
+  title: string;
+  url: string;
+  issue?: string;
+  issueRef?: string;
+  status: RunStatus;
+  verdict: 'proven' | 'not_reproduced' | 'unproven' | null;
+  startedAt: string;
+  seconds: number;
+  tokens: number;
+  cost: number;
+  models: string[];
+  calls: number;
 }
 
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -59,6 +81,14 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/fonts/geist-sans-400.woff2': { file: 'fonts/geist-sans-400.woff2', type: 'font/woff2' },
+  '/fonts/geist-sans-500.woff2': { file: 'fonts/geist-sans-500.woff2', type: 'font/woff2' },
+  '/fonts/geist-sans-600.woff2': { file: 'fonts/geist-sans-600.woff2', type: 'font/woff2' },
+  '/fonts/geist-mono-400.woff2': { file: 'fonts/geist-mono-400.woff2', type: 'font/woff2' },
+  '/fonts/geist-mono-500.woff2': { file: 'fonts/geist-mono-500.woff2', type: 'font/woff2' },
+  '/fonts/geist-mono-600.woff2': { file: 'fonts/geist-mono-600.woff2', type: 'font/woff2' },
+  '/fonts/Geist-LICENSE.txt': { file: 'fonts/Geist-LICENSE.txt', type: 'text/plain; charset=utf-8' },
+  '/fonts/Geist-Mono-LICENSE.txt': { file: 'fonts/Geist-Mono-LICENSE.txt', type: 'text/plain; charset=utf-8' },
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -161,6 +191,44 @@ function sanitizeFinishedState(state: RunState): void {
   if (state.result) state.result = { ...state.result, screenshot: '' };
 }
 
+function runTitle(state: RunState): string {
+  if (state.title) return state.title;
+  if (state.issue?.title) return state.issue.title;
+  const first = state.report.split('\n').map((line) => line.trim()).find((line) => line.length > 0);
+  const title = first || 'Bug report';
+  return title.length > 90 ? `${title.slice(0, 87)}…` : title;
+}
+
+function runStatus(state: RunState): RunStatus {
+  if (state.result) return state.result.verdict;
+  return state.done ? 'unproven' : 'running';
+}
+
+function summarizeRun(state: RunState): RunSummary {
+  const status = runStatus(state);
+  const stats = state.result?.stats;
+  const end = state.finishedAt ?? Date.now();
+  const seconds = stats
+    ? stats.seconds
+    : Math.max(0, Number(((end - state.createdAt) / 1000).toFixed(2)));
+  const issueRef = state.issue ? `${state.issue.owner}/${state.issue.repo}#${state.issue.number}` : undefined;
+  return {
+    id: state.id,
+    title: runTitle(state),
+    url: state.url,
+    issue: issueRef,
+    issueRef,
+    status,
+    verdict: state.result?.verdict ?? null,
+    startedAt: new Date(state.createdAt).toISOString(),
+    seconds,
+    tokens: stats?.tokens ?? 0,
+    cost: stats?.cost ?? 0,
+    models: stats?.models.map((entry) => entry.model) ?? [],
+    calls: stats?.llmCalls ?? 0,
+  };
+}
+
 export function createProvenBugServer(options: ServerOptions = {}): http.Server {
   const webDir = options.webDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
   const runs = new Map<string, RunState>();
@@ -189,6 +257,11 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
     );
   }
   const postAllow = options.postAllow ?? process.env.PROVENBUG_POST_ALLOW ?? '';
+  const model = (options.model ?? process.env.PROVENBUG_MODEL?.trim()) || 'auto';
+  const postAllowList = postAllow
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
   const githubToken = options.githubToken ?? process.env.GITHUB_TOKEN;
   const issueFetcher =
     options.issueFetcher ?? ((ref: string) => fetchGitHubIssue(ref, { token: githubToken }));
@@ -212,7 +285,11 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
 
   const executeRun = async (state: RunState): Promise<void> => {
     let sawVerdict = false;
-    const emit = (event: ProgressEvent): void => {
+    const emit = (rawEvent: ProgressEvent): void => {
+      const event: ProgressEvent = {
+        ...rawEvent,
+        at: typeof rawEvent.at === 'number' ? rawEvent.at : Date.now(),
+      };
       if (event.type === 'start' && state.issue) {
         event.issue = state.issue;
         event.post = state.post;
@@ -247,6 +324,7 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       emit({ type: 'error', message: state.error });
     } finally {
       state.done = true;
+      state.finishedAt = Date.now();
       sanitizeFinishedState(state);
       finishedRuns.push(state.id);
       while (finishedRuns.length > MAX_FINISHED_RUNS) {
@@ -351,9 +429,18 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
     const rawIssue = record.issue;
     let report = typeof record.report === 'string' ? record.report.trim() : '';
     const rawFixed = record.fixedUrl;
+    const rawTitle = record.title;
     if (!url || !isHttpUrl(url)) {
       sendJson(response, 400, { error: 'Field "url" must be an http(s) URL' });
       return;
+    }
+    let title: string | undefined;
+    if (rawTitle !== undefined && rawTitle !== null && rawTitle !== '') {
+      if (typeof rawTitle !== 'string') {
+        sendJson(response, 400, { error: 'Field "title" must be a string' });
+        return;
+      }
+      title = rawTitle.trim().slice(0, 160) || undefined;
     }
     let fixedUrl: string | undefined;
     if (rawFixed !== undefined && rawFixed !== null && rawFixed !== '') {
@@ -393,9 +480,11 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       return;
     }
 
-    const id = randomUUID();
+    let id = `run_${randomUUID().slice(0, 8)}`;
+    while (runs.has(id)) id = `run_${randomUUID().slice(0, 8)}`;
     const state: RunState = {
       id,
+      title,
       url,
       report,
       fixedUrl,
@@ -404,6 +493,7 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       events: [],
       subscribers: new Set(),
       done: false,
+      createdAt: Date.now(),
     };
     runs.set(id, state);
     sendJson(response, 201, { id });
@@ -512,12 +602,49 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
           return;
         }
 
+        if (pathname === '/api/config') {
+          if (method !== 'GET') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          sendJson(response, 200, { model, postAllow: postAllowList });
+          return;
+        }
+
         if (pathname === '/api/runs') {
+          if (method === 'GET') {
+            const summaries = [...runs.values()]
+              .sort((left, right) => right.createdAt - left.createdAt)
+              .map(summarizeRun);
+            sendJson(response, 200, { runs: summaries });
+            return;
+          }
           if (method !== 'POST') {
             sendJson(response, 405, { error: 'Method not allowed' });
             return;
           }
           await handleCreate(request, response);
+          return;
+        }
+
+        const runMatch = /^\/api\/runs\/([^/]+)$/.exec(pathname);
+        if (runMatch) {
+          if (method !== 'GET') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          const state = runs.get(decodeURIComponent(runMatch[1]!));
+          if (!state) {
+            sendJson(response, 404, { error: 'Run not found' });
+            return;
+          }
+          sendJson(response, 200, {
+            ...summarizeRun(state),
+            report: state.report,
+            fixedUrl: state.fixedUrl,
+            post: state.post,
+            error: state.error,
+          });
           return;
         }
 
