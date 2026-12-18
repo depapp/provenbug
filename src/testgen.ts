@@ -1,4 +1,10 @@
-import { parseAssertion, serializeAction, serializeString } from './assertion.js';
+import {
+  parseAction,
+  parseAssertion,
+  serializeAction,
+  serializeAssertion,
+  serializeString,
+} from './assertion.js';
 import type { ActionRecord } from './browser.js';
 
 export interface GenerateSpecOptions {
@@ -41,11 +47,73 @@ export function generateSpec(options: GenerateSpecOptions): string {
   return lines.join('\n');
 }
 
+function rewriteOriginUrl(
+  url: string,
+  fromUrl: string,
+  toUrl: string,
+  fromOrigin: string,
+  toOrigin: string,
+): string {
+  if (url === fromUrl) return toUrl;
+  if (url === fromOrigin) return toOrigin;
+  if (
+    url.startsWith(`${fromOrigin}/`) ||
+    url.startsWith(`${fromOrigin}?`) ||
+    url.startsWith(`${fromOrigin}#`)
+  ) {
+    return `${toOrigin}${url.slice(fromOrigin.length)}`;
+  }
+  return url;
+}
+
+function rewriteLine(
+  line: string,
+  fromUrl: string,
+  toUrl: string,
+  fromOrigin: string,
+  toOrigin: string,
+): string {
+  const trimmed = line.trim();
+  if (!trimmed) return line;
+  const indent = line.slice(0, line.length - line.trimStart().length);
+  const suffix = trimmed.endsWith(';') ? ';' : '';
+
+  const actionParse = parseAction(trimmed);
+  if (actionParse.ok) {
+    if (actionParse.action.type !== 'goto') return line;
+    const url = rewriteOriginUrl(actionParse.action.url, fromUrl, toUrl, fromOrigin, toOrigin);
+    if (url === actionParse.action.url) return line;
+    return `${indent}${serializeAction({ ...actionParse.action, url })}${suffix}`;
+  }
+
+  const assertionParse = parseAssertion(trimmed);
+  if (
+    !assertionParse.ok ||
+    assertionParse.target !== 'page' ||
+    assertionParse.matcher !== 'toHaveURL'
+  ) {
+    return line;
+  }
+  const first = assertionParse.args[0];
+  if (typeof first !== 'string') return line;
+  const url = rewriteOriginUrl(first, fromUrl, toUrl, fromOrigin, toOrigin);
+  if (url === first) return line;
+  const args = [...assertionParse.args];
+  args[0] = url;
+  const assertion = serializeAssertion({
+    target: assertionParse.target,
+    negated: assertionParse.negated,
+    matcher: assertionParse.matcher,
+    args,
+  });
+  return `${indent}${assertion}${suffix}`;
+}
+
 export function rewriteSpecOrigin(spec: string, fromUrl: string, toUrl: string): string {
   const fromOrigin = new URL(fromUrl).origin;
   const toOrigin = new URL(toUrl).origin;
-  const escapedFromUrl = fromUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactUrl = new RegExp(`${escapedFromUrl}(?=['"\`])`, 'g');
-  const withFixedUrl = spec.replace(exactUrl, () => toUrl);
-  return withFixedUrl.split(fromOrigin).join(toOrigin);
+  return spec
+    .split('\n')
+    .map((line) => rewriteLine(line, fromUrl, toUrl, fromOrigin, toOrigin))
+    .join('\n');
 }

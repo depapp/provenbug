@@ -172,4 +172,31 @@ describe('generateSpec', () => {
       "await page.goto('http://127.0.0.1:4174/cart?x=1')",
     );
   });
+
+  it('rewrites only goto URLs and toHaveURL string arguments', () => {
+    const spec = [
+      "test('http://127.0.0.1:4173 title', async ({ page }) => {",
+      "  await page.goto('http://127.0.0.1:4173/start')",
+      "  await page.getByText('See http://127.0.0.1:4173/help').click()",
+      "  await page.getByLabel('Endpoint').fill('http://127.0.0.1:4173/help')",
+      "  await expect(page.getByTestId('note')).toHaveText('See http://127.0.0.1:4173/help')",
+      "  await expect(page).toHaveURL('http://127.0.0.1:4173/help')",
+      "  await expect(page).not.toHaveURL('http://127.0.0.1:4173/other')",
+      '  await expect(page).toHaveURL(/http:\\/\\/127\\.0\\.0\\.1:4173\\/help/)',
+      '});',
+    ].join('\n');
+    expect(rewriteSpecOrigin(spec, 'http://127.0.0.1:4173', 'http://127.0.0.1:4174')).toBe(
+      [
+        "test('http://127.0.0.1:4173 title', async ({ page }) => {",
+        "  await page.goto('http://127.0.0.1:4174/start')",
+        "  await page.getByText('See http://127.0.0.1:4173/help').click()",
+        "  await page.getByLabel('Endpoint').fill('http://127.0.0.1:4173/help')",
+        "  await expect(page.getByTestId('note')).toHaveText('See http://127.0.0.1:4173/help')",
+        "  await expect(page).toHaveURL('http://127.0.0.1:4174/help')",
+        "  await expect(page).not.toHaveURL('http://127.0.0.1:4174/other')",
+        '  await expect(page).toHaveURL(/http:\\/\\/127\\.0\\.0\\.1:4173\\/help/)',
+        '});',
+      ].join('\n'),
+    );
+  });
 });
