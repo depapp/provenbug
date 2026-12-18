@@ -46,6 +46,30 @@ function fail(error: string): AssertionParse {
   return { ok: false, error };
 }
 
+function skipRegex(input: string, startIndex: number): number {
+  let inClass = false;
+  let escaped = false;
+  for (let index = startIndex + 1; index < input.length; index++) {
+    const char = input[index]!;
+    if (escaped) {
+      escaped = false;
+    } else if (char === '\\') {
+      escaped = true;
+    } else if (char === '[') {
+      inClass = true;
+    } else if (char === ']') {
+      inClass = false;
+    } else if (char === '/' && !inClass) {
+      let end = index + 1;
+      while (end < input.length && /[A-Za-z]/.test(input[end]!)) end++;
+      return end;
+    } else if (char === '\n' || char === '\r') {
+      return -1;
+    }
+  }
+  return -1;
+}
+
 function findClosingParen(input: string, openIndex: number): number {
   let depth = 0;
   let quote: string | null = null;
@@ -64,6 +88,12 @@ function findClosingParen(input: string, openIndex: number): number {
     }
     if (char === "'" || char === '"' || char === '`') {
       quote = char;
+      continue;
+    }
+    if (char === '/') {
+      const next = skipRegex(input, index);
+      if (next < 0) return -1;
+      index = next - 1;
       continue;
     }
     if (char === '(') depth++;

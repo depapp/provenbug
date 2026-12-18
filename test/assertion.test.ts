@@ -70,6 +70,17 @@ describe('validateAssertion', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('accepts regex literals with parentheses and quotes in matcher arguments', () => {
+    for (const assertion of [
+      "await expect(page.getByTestId('cart-total')).toHaveText(/Total \\(USD\\)/)",
+      "await expect(page.getByTestId('cart-total')).toHaveText(/\\(/)",
+      "await expect(page.getByTestId('cart-total')).toHaveText(/['\"]/)",
+    ]) {
+      const result = validateAssertion(assertion);
+      expect(result.ok, assertion).toBe(true);
+    }
+  });
+
   it('requires toHaveURL to target page', () => {
     const result = validateAssertion("await expect(page.locator('a')).toHaveURL('http://localhost')");
     expect(result.ok).toBe(false);
