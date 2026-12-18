@@ -2211,31 +2211,18 @@ function renderProof(detail) {
   if (!host) return;
   const proof = getProofData(detail);
   const status = getDetailStatus(detail);
-  if (status === 'not_reproduced' && detail.result) {
-    const tried = detail.result.tried || [];
-    const missing = detail.result.missing || 'The report did not provide enough detail to reproduce the issue.';
-    host.innerHTML = `<div class="frame-inner proof-inner">
-      <div class="proof-head"><h2>Why it was not reproduced</h2></div>
-      <div class="proof-columns">
-        <div class="soft-block">
-          <p class="soft-label">What was tried</p>
-          <ul class="soft-list">${(tried.length ? tried : ['Explored the page and attempted the reported flow']).map((item) => `<li>${esc(item)}</li>`).join('')}</ul>
-        </div>
-        <div class="soft-block">
-          <p class="soft-label">What is missing</p>
-          <p class="soft-text">${esc(missing)}</p>
-        </div>
-      </div>
-    </div>`;
-    return;
-  }
-
-  const tabs = [
-    { id: 'test', label: 'Test' },
-    { id: 'expected', label: 'Expected vs observed' },
-    { id: 'comment', label: 'Issue comment' },
-  ];
-  if (!tabs.some((tab) => tab.id === detail.proofTab)) detail.proofTab = 'test';
+  const notReproduced = status === 'not_reproduced' && detail.result;
+  const tabs = notReproduced
+    ? [
+        { id: 'notreproduced', label: 'Why it was not reproduced' },
+        { id: 'comment', label: 'Issue comment' },
+      ]
+    : [
+        { id: 'test', label: 'Test' },
+        { id: 'expected', label: 'Expected vs observed' },
+        { id: 'comment', label: 'Issue comment' },
+      ];
+  if (!tabs.some((tab) => tab.id === detail.proofTab)) detail.proofTab = tabs[0].id;
   const activeTab = detail.proofTab;
   const tabsHtml = tabs
     .map((tab) => {
@@ -2246,7 +2233,20 @@ function renderProof(detail) {
 
   let content = '';
   let copyButton = '';
-  if (activeTab === 'test') {
+  if (activeTab === 'notreproduced') {
+    const tried = proof.tried || [];
+    const missing = proof.missing || 'The report did not provide enough detail to reproduce the issue.';
+    content = `<div class="proof-columns">
+      <div class="soft-block">
+        <p class="soft-label">What was tried</p>
+        <ul class="soft-list">${(tried.length ? tried : ['Explored the page and attempted the reported flow']).map((item) => `<li>${esc(item)}</li>`).join('')}</ul>
+      </div>
+      <div class="soft-block">
+        <p class="soft-label">What is missing</p>
+        <p class="soft-text">${esc(missing)}</p>
+      </div>
+    </div>`;
+  } else if (activeTab === 'test') {
     copyButton = `<button type="button" class="copy-icon-button" data-action="copy-spec" aria-label="Copy test" title="Copy test" ${proof.spec ? '' : 'disabled'}>${icon('copy', 'icon-14')}</button>`;
     if (proof.spec) {
       const assertionLine = specAssertionLine(proof.spec, proof);
