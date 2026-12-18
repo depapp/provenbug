@@ -180,6 +180,61 @@ document.querySelector('#done').addEventListener('click', () => {
     });
   });
 
+
+  it('emits exact: true when a role name substring matches more than one element', async () => {
+    const html = `<!doctype html><title>Save</title>
+<button id="save" onclick="document.getElementById('status').textContent='saved'">Save</button>
+<button id="save-as" onclick="document.getElementById('status').textContent='saved as'">Save as</button>
+<p id="status">idle</p>`;
+    await withServer(html, async (url) => {
+      const session = await BrowserSession.launch();
+      try {
+        await session.open(url);
+        const snapshot = await session.snapshot();
+        const line = snapshot
+          .split('\n')
+          .find((entry) => entry.startsWith('[') && /button "Save"/.test(entry));
+        const ref = line?.match(/^\[(e\d+)\]/)?.[1];
+        if (!ref) throw new Error(`No Save button in snapshot:\n${snapshot}`);
+        await session.click(ref);
+        expect(session.steps[0]?.code).toBe(
+          "await page.getByRole('button', { name: 'Save', exact: true }).click()",
+        );
+        expect(await session.read()).toContain('saved');
+        expect(await session.read()).not.toContain('saved as');
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  it('falls through to a locator that resolves to the acted-on element', async () => {
+    const html = `<!doctype html><title>Delete</title>
+<button onclick="document.getElementById('status').textContent='first'">Delete</button>
+<button onclick="document.getElementById('status').textContent='second'">Delete</button>
+<p id="status">idle</p>`;
+    await withServer(html, async (url) => {
+      const session = await BrowserSession.launch();
+      try {
+        await session.open(url);
+        const snapshot = await session.snapshot();
+        const lines = snapshot
+          .split('\n')
+          .filter((entry) => entry.startsWith('[') && entry.includes('button "Delete"'));
+        expect(lines).toHaveLength(2);
+        const ref = lines[1]?.match(/^\[(e\d+)\]/)?.[1];
+        if (!ref) throw new Error(`No second Delete button in snapshot:\n${snapshot}`);
+        await session.click(ref);
+        expect(session.steps[0]?.code).not.toContain('getByRole');
+        expect(session.steps[0]?.code).toContain('nth-of-type(2)');
+        expect(await session.read()).toContain('second');
+        expect(await session.read()).not.toContain('first');
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   it('resets to a fresh context at the start URL, clearing localStorage, steps and refs', async () => {
     const html = `<!doctype html><title>Reset</title><p id="count">0</p><button id="bump">Bump</button>
 <script>

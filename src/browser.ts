@@ -101,20 +101,32 @@ function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Loca
 
   if (ROLE_LOCATOR_ROLES.has(meta.role) && meta.name) {
     candidates.push({
-      locator: page.getByRole(role, { name: meta.name, exact: true }),
+      locator: page.getByRole(role, { name: meta.name }),
       code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
+    });
+    candidates.push({
+      locator: page.getByRole(role, { name: meta.name, exact: true }),
+      code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)}, exact: true })`,
     });
   }
   if (isFormControl(meta) && meta.label) {
     candidates.push({
-      locator: page.getByLabel(meta.label, { exact: true }),
+      locator: page.getByLabel(meta.label),
       code: `page.getByLabel(${jsString(meta.label)})`,
+    });
+    candidates.push({
+      locator: page.getByLabel(meta.label, { exact: true }),
+      code: `page.getByLabel(${jsString(meta.label)}, { exact: true })`,
     });
   }
   if (isFormControl(meta) && meta.placeholder) {
     candidates.push({
-      locator: page.getByPlaceholder(meta.placeholder, { exact: true }),
+      locator: page.getByPlaceholder(meta.placeholder),
       code: `page.getByPlaceholder(${jsString(meta.placeholder)})`,
+    });
+    candidates.push({
+      locator: page.getByPlaceholder(meta.placeholder, { exact: true }),
+      code: `page.getByPlaceholder(${jsString(meta.placeholder)}, { exact: true })`,
     });
   }
   if (meta.testId) {
@@ -125,17 +137,23 @@ function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Loca
   }
   if (meta.scope && ROLE_LOCATOR_ROLES.has(meta.role)) {
     const scopedRole = meta.scope.role as Parameters<Page['getByRole']>[0];
-    const innerOptions = meta.name ? { name: meta.name, exact: true } : undefined;
-    const innerCode = meta.name
-      ? `getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`
-      : `getByRole(${jsString(meta.role)})`;
-    candidates.push({
-      locator: page
-        .getByRole(scopedRole)
-        .filter({ hasText: meta.scope.text })
-        .getByRole(role, innerOptions),
-      code: `page.getByRole(${jsString(meta.scope.role)}).filter({ hasText: ${jsString(meta.scope.text)} }).${innerCode}`,
-    });
+    const baseCode = `page.getByRole(${jsString(meta.scope.role)}).filter({ hasText: ${jsString(meta.scope.text)} })`;
+    const base = () => page.getByRole(scopedRole).filter({ hasText: meta.scope!.text });
+    if (meta.name) {
+      candidates.push({
+        locator: base().getByRole(role, { name: meta.name }),
+        code: `${baseCode}.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
+      });
+      candidates.push({
+        locator: base().getByRole(role, { name: meta.name, exact: true }),
+        code: `${baseCode}.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)}, exact: true })`,
+      });
+    } else {
+      candidates.push({
+        locator: base().getByRole(role),
+        code: `${baseCode}.getByRole(${jsString(meta.role)})`,
+      });
+    }
   }
   if (!isFormControl(meta) && meta.text) {
     candidates.push({
@@ -543,19 +561,34 @@ export class BrowserSession {
     const displayed = payload.items.slice(0, MAX_SNAPSHOT_ELEMENTS);
     const resolved = await Promise.all(
       displayed.map(async (meta) => {
-        const candidates = candidateLocators(this.page, meta);
-        let chosen = candidates[candidates.length - 1]!;
-        for (const candidate of candidates) {
+        const matchesActedOn = async (locator: Locator): Promise<boolean> => {
           try {
-            if ((await candidate.locator.count()) === 1) {
-              chosen = candidate;
-              break;
-            }
+            if ((await locator.count()) !== 1) return false;
+            return await locator.evaluate(
+              (element, ref) => element.getAttribute('data-provenbug-ref') === ref,
+              meta.ref,
+            );
           } catch {
-            // try the next candidate
+            return false;
           }
+        };
+        const candidates = candidateLocators(this.page, meta);
+        for (const candidate of candidates) {
+          if (await matchesActedOn(candidate.locator)) return { meta, ...candidate };
         }
-        return { meta, ...chosen };
+        const css = this.page.locator(meta.cssPath);
+        try {
+          const count = await css.count();
+          for (let index = 0; index < count; index++) {
+            const locator = css.nth(index);
+            if (await matchesActedOn(locator)) {
+              return { meta, locator, code: `page.locator(${jsString(meta.cssPath)}).nth(${index})` };
+            }
+          }
+        } catch {
+          // fall through to the last candidate
+        }
+        return { meta, ...candidates[candidates.length - 1]! };
       }),
     );
 
