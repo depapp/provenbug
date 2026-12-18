@@ -1,3 +1,4 @@
+import { parseAssertion } from './assertion.js';
 import { jsString, type ActionRecord } from './browser.js';
 
 export interface GenerateSpecOptions {
@@ -14,7 +15,9 @@ function testTitle(value: string): string {
 
 export function generateSpec(options: GenerateSpecOptions): string {
   const title = testTitle(options.title ?? 'reproduces the reported bug');
-  const assertion = options.assertion.trim().replace(/;+$/, '');
+  const parsedAssertion = parseAssertion(options.assertion);
+  if (!parsedAssertion.ok) throw new Error(`Invalid assertion: ${parsedAssertion.error}`);
+  const assertion = parsedAssertion.assertion;
   let startUrl = options.startUrl ?? options.url;
   let steps = options.steps;
   if (!startUrl) {

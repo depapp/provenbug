@@ -246,6 +246,24 @@ describe('demo shop integration', () => {
       expect(fixed.runs[0]?.failed, `${entry.name} passes on fixed shop`).toBe(false);
     }
   });
+
+  it('does not execute injected assertion code during replay', async () => {
+    const assertion =
+      "await expect(page.getByTestId('x')).toHaveText((globalThis.__pwned = true, 'x'))";
+    const spec = [
+      "import { test, expect } from '@playwright/test';",
+      '',
+      "test('injection', async ({ page }) => {",
+      `  ${assertion}`,
+      '});',
+      '',
+    ].join('\n');
+    const replay = await replaySpec(spec, assertion);
+    expect(replay.ok).toBe(false);
+    expect(replay.error).toContain('Invalid assertion');
+    expect((globalThis as { __pwned?: boolean }).__pwned).toBeUndefined();
+  });
+
   it('replays the exact spec in a fresh context at about:blank and fails quickly without navigation', async () => {
     const assertion = "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')";
     const spec = [

@@ -75,6 +75,27 @@ describe('generateSpec', () => {
     expect(spec).toContain("test('it\\'s broken', async ({ page }) => {");
   });
 
+
+  it('writes the assertion re-serialized from its structured form', () => {
+    const spec = generateSpec({
+      url: 'http://127.0.0.1:4173',
+      steps: [],
+      assertion: 'await  expect(page.getByTestId("cart-total")).toHaveText("Total: $0.00");',
+    });
+    expect(spec).toContain("  await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')");
+    expect(spec).not.toContain('"cart-total"');
+  });
+
+  it('rejects an invalid assertion instead of writing raw code into the spec', () => {
+    expect(() =>
+      generateSpec({
+        url: 'http://127.0.0.1:4173',
+        steps: [],
+        assertion: "await expect(page.getByTestId('x')).toHaveText(process.env.GITHUB_TOKEN)",
+      }),
+    ).toThrow('Invalid assertion');
+  });
+
   it('rewrites the origin of URLs in a spec', () => {
     const spec = "await page.goto('http://127.0.0.1:4173/cart?x=1')";
     expect(rewriteSpecOrigin(spec, 'http://127.0.0.1:4173', 'http://127.0.0.1:4174')).toBe(

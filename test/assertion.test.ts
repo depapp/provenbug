@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateAssertion } from '../src/assertion.js';
+import { parseAssertion, validateAssertion } from '../src/assertion.js';
 
 describe('validateAssertion', () => {
   it('accepts awaited web-first locator assertions', () => {
@@ -78,6 +78,52 @@ describe('validateAssertion', () => {
     ]) {
       const result = validateAssertion(assertion);
       expect(result.ok, assertion).toBe(true);
+    }
+  });
+
+
+  it('parses assertions into a structured form and re-serializes them', () => {
+    const parsed = parseAssertion(
+      "await expect(page.getByRole(\"button\", { name: \"Apply coupon\", exact: true }).nth(0)).not.toBeVisible();",
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('expected valid assertion');
+    expect(parsed.target).toEqual([
+      {
+        method: 'getByRole',
+        args: ['button', { name: 'Apply coupon', exact: true }],
+      },
+      { method: 'nth', args: [0] },
+    ]);
+    expect(parsed.negated).toBe(true);
+    expect(parsed.matcher).toBe('toBeVisible');
+    expect(parsed.args).toEqual([]);
+    expect(parsed.assertion).toBe(
+      "await expect(page.getByRole('button', { name: 'Apply coupon', exact: true }).nth(0)).not.toBeVisible()",
+    );
+  });
+
+  it('rejects code injection attempts in assertions', () => {
+    const attempts = [
+      "await expect(page.getByTestId(process.env.GITHUB_TOKEN)).toHaveText('x')",
+      "await expect(page.locator('x' + process.env.GITHUB_TOKEN)).toHaveText('x')",
+      "await expect(page.locator(`${process.env.GITHUB_TOKEN}`)).toHaveText('x')",
+      "await expect(page.locator('x').filter({ has: page.locator('y') })).toBeVisible()",
+      "await expect(page.locator('x').filter({ hasNot: page.locator('y') })).toBeVisible()",
+      "await expect(page.locator('x').filter({ hasText: process.env.GITHUB_TOKEN })).toBeVisible()",
+      "await expect(page.locator('x')).toHaveText(process.env.GITHUB_TOKEN)",
+      "await expect(page.locator('x')).toHaveText('a' + process.env.GITHUB_TOKEN)",
+      "await expect(page.locator('x')).toHaveText(() => process.env.GITHUB_TOKEN)",
+      "await expect(page.locator('x')).toHaveText({ a: { b: 'x' } })",
+      "await expect(page.locator('x')).toHaveText([process.env.GITHUB_TOKEN])",
+      "await expect(page.locator('x')).toHaveText({ ...process.env })",
+      "await expect(page.locator('x').evaluate(() => process.env.GITHUB_TOKEN)).toBeVisible()",
+      "await expect(page.locator('x').constructor.constructor('return process')()).toBeVisible()",
+      "await expect(page.locator('x')).toHaveText((globalThis.__pwned = true, 'x'))",
+    ];
+    for (const attempt of attempts) {
+      const result = validateAssertion(attempt);
+      expect(result.ok, attempt).toBe(false);
     }
   });
 

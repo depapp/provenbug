@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { expect as playwrightExpect } from '@playwright/test';
-import { parseAssertion } from './assertion.js';
+import { applyAssertion, parseAssertion, serializeTarget, type ParsedAssertion } from './assertion.js';
 
 export type FailureKind = 'assertion' | 'broken' | 'earlier' | 'passed' | 'other';
 
@@ -339,6 +339,7 @@ async function replayInProcess(
   spec: string,
   assertion: string,
   options: ReplayOptions,
+  parsed: ParsedAssertion,
 ): Promise<RunOutcome> {
   const statements = extractSpecStatements(spec);
   const assertionLine = findAssertionLine(spec, assertion);
@@ -371,12 +372,16 @@ async function replayInProcess(
       for (const statement of statements) {
         capturedAfterStatement = false;
         try {
-          const run = new Function(
-            'page',
-            'expect',
-            `return (async () => { ${statement.code} })();`,
-          ) as (page: Page, expect: typeof configuredExpect) => Promise<void>;
-          await run(page, configuredExpect);
+          if (statement.line === assertionLine) {
+            await applyAssertion(page, parsed, configuredExpect);
+          } else {
+            const run = new Function(
+              'page',
+              'expect',
+              `return (async () => { ${statement.code} })();`,
+            ) as (page: Page, expect: typeof configuredExpect) => Promise<void>;
+            await run(page, configuredExpect);
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           outcome = classifyRunResult(
@@ -412,19 +417,26 @@ export async function replaySpec(
   options: ReplayOptions = {},
 ): Promise<ReplayResult> {
   const parsed = parseAssertion(assertion);
-  const outcome = await replayInProcess(spec, assertion, options);
   const assertionLine = findAssertionLine(spec, assertion);
+  if (!parsed.ok) {
+    const message = `Invalid assertion: ${parsed.error}`;
+    return {
+      ok: false,
+      outcome: { failed: true, kind: 'other', line: assertionLine, message },
+      error: `Replay from a clean start failed: ${message}`,
+    };
+  }
+  const outcome = await replayInProcess(spec, assertion, options, parsed);
 
   if (
     outcome.failed &&
-    parsed.ok &&
     outcome.kind === 'broken' &&
     outcome.line === assertionLine
   ) {
     const count = locatorCountFromMessage(outcome.message);
     if (count !== null) {
       const error =
-        `The assertion locator ${parsed.target} resolved to ${count} element${count === 1 ? '' : 's'} in the buggy state, ` +
+        `The assertion locator ${serializeTarget(parsed.target)} resolved to ${count} element${count === 1 ? '' : 's'} in the buggy state, ` +
         `but it must resolve to exactly one element. Locate the element by something that stays the same ` +
         `(a test id, label or unique role/name), and assert the thing that should change. ` +
         `For example: await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00') ` +
