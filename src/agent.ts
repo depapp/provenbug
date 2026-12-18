@@ -8,6 +8,8 @@ export interface AgentBrowser {
   fill(ref: string, text: string): Promise<void>;
   select(ref: string, value: string): Promise<void>;
   press(key: string): Promise<void>;
+  inspect(ref: string): Promise<string>;
+  reset(): Promise<void>;
   read(): Promise<string>;
   lastAction?: () => { actionNumber: number; description: string } | undefined;
 }
@@ -136,13 +138,36 @@ const TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'press',
-      description: 'Press a keyboard key on the page, e.g. Enter or Tab.',
+      description: 'Press a keyboard key on the focused element (or the page if nothing is focused), e.g. Enter or Tab.',
       parameters: {
         type: 'object',
         properties: { key: { type: 'string' } },
         required: ['key'],
         additionalProperties: false,
       },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'inspect',
+      description:
+        'Return details for the element with the given ref: truncated outerHTML, attributes, classes and computed display, visibility, color and text-decoration.',
+      parameters: {
+        type: 'object',
+        properties: { ref: { type: 'string' } },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reset',
+      description:
+        'Start a fresh browser context (clean cookies and localStorage) at the start URL. Action numbering restarts at #1 and earlier actions can no longer be selected in conclude_reproduced. Use reset before a second attempt instead of piling state up.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
   {
@@ -173,7 +198,7 @@ const TOOLS: ToolDef[] = [
           assertion: {
             type: 'string',
             description:
-              "One awaited web-first Playwright assertion line: await expect(<locator>).<matcher>(...), where matcher is one of toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, or await expect(page).toHaveURL(...). It must assert the EXPECTED behaviour so it fails while the bug exists. Example: await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
+              "One awaited web-first Playwright assertion line: await expect(<locator>).<matcher>(...), where matcher is one of toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, toHaveClass, toHaveAttribute, toHaveCSS, toBeFocused, toBeEmpty, or a not.<matcher> form, or await expect(page).toHaveURL(...). It must assert the EXPECTED behaviour so it fails while the bug exists. Example: await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
           },
         },
         required: ['steps', 'expected', 'actual', 'assertion'],
@@ -205,13 +230,13 @@ function systemPrompt(url: string, maxSteps: number): string {
 Target URL: ${url}
 
 Workflow:
-1. The harness has already opened the Target URL in the browser; the initial navigation is not an action. Inspect the page with snapshot or read. Refs from snapshot are stable for the same element across snapshots.
-2. Use click, fill, select, press and read to reproduce the reported bug. Each action result starts with its recorded Action # number and returns a fresh snapshot. Only use goto when you need to reload or navigate within the same origin; goto accepts only http(s) URLs on the same origin as the Target URL.
-3. Follow the report faithfully. If you see the correct behaviour and have tried at most two reasonable variations, call conclude_not_reproduced with what you tried and what information is missing. Do not keep exploring once you have confirmed the behaviour is correct.
+1. The harness has already opened the Target URL in the browser; the initial navigation is not an action. Inspect the page with snapshot or read. Every snapshot starts with the current URL (including hash) and title, then a short diff summary, then numbered elements with stable refs. Element lines show states (checked, selected, disabled, expanded, pressed, aria-current, focused), short meaningful classes and link hrefs. Changed text is marked "(text changed)". Use inspect(ref) only when the snapshot does not show what you need (outerHTML, attributes or computed styles).
+2. Use click, fill, select, press and read to reproduce the reported bug. Each action result starts with its recorded Action # number, a diff summary and a fresh snapshot; do not call snapshot again immediately after an action. Only use goto when you need to reload or navigate within the same origin; goto accepts only http(s) URLs on the same origin as the Target URL. press targets the focused element when there is one.
+3. Follow the report faithfully and check the observable state (URL, selected states, classes, text, visibility). If an action hides or removes the element you need to observe, arrange the setup so that element stays visible in the buggy state (for example leave another item in the list). If you have already observed the bug with minimal recorded steps, conclude immediately instead of resetting. If your first attempt fails or the page state gets polluted, call reset() to get a fresh browser context at the Target URL before a second attempt instead of piling state up. Action numbering restarts after reset and earlier actions can no longer be selected. If you see the correct behaviour and have tried at most two reasonable variations, call conclude_not_reproduced with the distinct things you tried and what information is missing. Do not keep exploring once you have confirmed the behaviour is correct.
 4. If the bug occurs, call conclude_reproduced. Pass steps as the ordered list of recorded Action # numbers to keep: only the minimal actions that reach the buggy state, never exploratory actions such as changing a value and changing it back. expected describes the correct behaviour, actual describes what happened. assertion must be ONE awaited web-first Playwright line:
 await expect(page.getByTestId('cart-total')).toContainText('$0.00')
-Allowed matchers: toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, and toHaveURL on page only (await expect(page).toHaveURL(...)). Locate the element by something that stays the same (a test id, label or unique role/name) and assert the thing that should change; the locator must resolve to exactly one element in the buggy state, so avoid loose locators like page.getByText('$0.00') that can match several elements. Do not use expect(await locator.textContent()) or unawaited expect(...). Do not include a semicolon, markdown fences, or explanation in assertion.
-5. Only conclude reproduced after observing the buggy result. You have at most ${maxSteps} steps; when few steps remain you must conclude.`;
+Allowed matchers: toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, toHaveClass, toHaveAttribute, toHaveCSS, toBeFocused, toBeEmpty, their not.<matcher> forms, and toHaveURL on page only (await expect(page).toHaveURL(...)). Locate the element by something that stays the same (a test id, label or unique role/name) and assert the thing that should change; the locator must resolve to exactly one element in the buggy state, so avoid loose locators like page.getByText('$0.00') that can match several elements. Do not use expect(await locator.textContent()) or unawaited expect(...). Do not include a semicolon, markdown fences, or explanation in assertion.
+5. Only conclude reproduced after observing the buggy result. Before concluding, check that the selected steps alone from a clean start leave the asserted locator present and visible in the buggy state; include any setup needed for that. You have at most ${maxSteps} steps; when few steps remain you must conclude.`;
 }
 
 function repairPrompt(repair: RepairInfo): string {
@@ -225,7 +250,7 @@ ${repair.spec}
 Verification error:
 ${repair.error}
 
-Repair the reproduction so the generated test replays from a clean start and fails only on the final assertion line. You may use the existing recorded actions or explore the page again, then call conclude_reproduced with only the minimal recorded action numbers in steps and a valid awaited web-first assertion (or conclude_not_reproduced if it is not actually reproducible).`;
+Repair the reproduction so the generated test replays from a clean start and fails only on the final assertion line. If the page state is polluted or you need to rebuild the reproduction, call reset() first to get a fresh browser context at the Target URL; action numbering restarts after reset and earlier actions can no longer be selected. Then rebuild the minimal reproduction and call conclude_reproduced with only the minimal recorded action numbers in steps and a valid awaited web-first assertion (or conclude_not_reproduced if it is not actually reproducible).`;
 }
 
 function userPrompt(report: string, repair?: RepairInfo): string {
@@ -282,6 +307,51 @@ function normalizeTried(value: unknown): string[] {
   return [];
 }
 
+function distinctAttempted(attempted: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of attempted) {
+    const concise = entry.replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!concise || seen.has(concise)) continue;
+    seen.add(concise);
+    result.push(concise);
+  }
+  return result;
+}
+
+function formatActionObservation(actionLine: string, snapshot: string): string {
+  const lines = snapshot.split('\n');
+  const diffIndex = lines.findIndex((line) => line.startsWith('Diff: '));
+  if (diffIndex < 0) return `${actionLine}\n\n${snapshot}`;
+  const [diffLine] = lines.splice(diffIndex, 1);
+  return `${actionLine}\n${diffLine}\n${lines.join('\n')}`;
+}
+
+function isSnapshotObservation(content: string): boolean {
+  return /(^|\n)URL: /.test(content) && /\nDiff: /.test(content);
+}
+
+function compressOldSnapshots(messages: ChatMessage[]): void {
+  const indexes: number[] = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message?.role === 'tool' && isSnapshotObservation(message.content)) indexes.push(index);
+  }
+  if (indexes.length <= 1) return;
+  const latest = indexes[indexes.length - 1];
+  for (const index of indexes) {
+    if (index === latest) continue;
+    const message = messages[index];
+    if (!message || message.role !== 'tool') continue;
+    const lines = message.content.split('\n');
+    const diffLine = lines.find((line) => line.startsWith('Diff: '));
+    if (!diffLine) continue;
+    const first = lines[0] ?? '';
+    const prefix = first.startsWith('Action #') || first.startsWith('Reset') ? `${first}\n` : '';
+    message.content = `${prefix}${diffLine}`;
+  }
+}
+
 function parseStepSelection(value: unknown, actionCount: number): number[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error('Argument "steps" must be a non-empty array of recorded action numbers');
@@ -330,14 +400,17 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     messages.push({ role: 'user', content: repairPrompt(repair) });
   }
 
-  const fallback = (missing: string): AgentResult => ({
-    reproduced: false,
-    tried: attempted.length > 0 ? [...attempted] : ['Explored the page without concluding'],
-    missing,
-    records,
-    steps: state.steps,
-    state,
-  });
+  const fallback = (missing: string): AgentResult => {
+    const tried = distinctAttempted(attempted);
+    return {
+      reproduced: false,
+      tried: tried.length > 0 ? tried : ['Explored the page without concluding'],
+      missing,
+      records,
+      steps: state.steps,
+      state,
+    };
+  };
 
   const processCall = async (call: ToolCall, record: LlmCallRecord): Promise<ProcessedCall> => {
     const tool = call.function.name;
@@ -363,9 +436,12 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           await browser.goto(target);
           state.actionNumber++;
           stepActionNumber = state.actionNumber;
-          attempted.push(`goto ${target}`);
           description = browser.lastAction?.()?.description ?? `Navigate to ${target}`;
-          observation = `Action #${state.actionNumber}: Navigated to ${target}\n\n${await browser.snapshot()}`;
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Action #${state.actionNumber}: Navigated to ${target}`,
+            await browser.snapshot(),
+          );
           break;
         }
         case 'snapshot':
@@ -377,9 +453,12 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           await browser.click(ref);
           state.actionNumber++;
           stepActionNumber = state.actionNumber;
-          attempted.push(`click ${ref}`);
           description = browser.lastAction?.()?.description ?? `Click ${ref}`;
-          observation = `Action #${state.actionNumber}: Clicked ${ref}\n\n${await browser.snapshot()}`;
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Action #${state.actionNumber}: Clicked ${ref}`,
+            await browser.snapshot(),
+          );
           break;
         }
         case 'fill': {
@@ -389,9 +468,12 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           await browser.fill(ref, text);
           state.actionNumber++;
           stepActionNumber = state.actionNumber;
-          attempted.push(`fill ${ref} with ${JSON.stringify(text)}`);
           description = browser.lastAction?.()?.description ?? `Fill ${ref} with "${text}"`;
-          observation = `Action #${state.actionNumber}: Filled ${ref} with ${JSON.stringify(text)}\n\n${await browser.snapshot()}`;
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Action #${state.actionNumber}: Filled ${ref} with ${JSON.stringify(text)}`,
+            await browser.snapshot(),
+          );
           break;
         }
         case 'select': {
@@ -400,9 +482,12 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           await browser.select(ref, value);
           state.actionNumber++;
           stepActionNumber = state.actionNumber;
-          attempted.push(`select ${value} in ${ref}`);
           description = browser.lastAction?.()?.description ?? `Select ${value} in ${ref}`;
-          observation = `Action #${state.actionNumber}: Selected ${value} in ${ref}\n\n${await browser.snapshot()}`;
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Action #${state.actionNumber}: Selected ${value} in ${ref}`,
+            await browser.snapshot(),
+          );
           break;
         }
         case 'press': {
@@ -410,9 +495,29 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           await browser.press(key);
           state.actionNumber++;
           stepActionNumber = state.actionNumber;
-          attempted.push(`press ${key}`);
           description = browser.lastAction?.()?.description ?? `Press ${key}`;
-          observation = `Action #${state.actionNumber}: Pressed ${key}\n\n${await browser.snapshot()}`;
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Action #${state.actionNumber}: Pressed ${key}`,
+            await browser.snapshot(),
+          );
+          break;
+        }
+        case 'inspect': {
+          const ref = requireString(args, 'ref');
+          description = `Inspect element ${ref}`;
+          observation = await browser.inspect(ref);
+          break;
+        }
+        case 'reset': {
+          await browser.reset();
+          state.actionNumber = 0;
+          description = 'Reset to a fresh browser context at the start URL';
+          attempted.push(description);
+          observation = formatActionObservation(
+            `Reset: fresh browser context at ${url}. Action numbering restarted; earlier actions can no longer be selected.`,
+            await browser.snapshot(),
+          );
           break;
         }
         case 'read':
@@ -445,10 +550,16 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           description = 'Conclude: not reproduced';
           const tried = normalizeTried(args.tried);
           const missing = requireString(args, 'missing');
+          const exhausted = state.steps >= maxSteps;
+          const concise = distinctAttempted(attempted);
           observation = 'Conclusion recorded: not reproduced';
           final = {
             reproduced: false,
-            tried: tried.length > 0 ? tried : [...attempted],
+            tried: exhausted
+              ? concise
+              : tried.length > 0
+                ? tried
+                : concise,
             missing,
             records,
             steps: state.steps,
@@ -474,6 +585,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   const concludeTools = TOOLS.filter((tool) => concludeToolNames.has(tool.function.name));
 
   while (state.steps < maxSteps) {
+    compressOldSnapshots(messages);
     const { message, record } = await llm.chat(messages, TOOLS);
     records.push(record);
     const toolCalls = message.tool_calls ?? [];
@@ -531,6 +643,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   let forcedMessage: AssistantMessage;
   let forcedRecord: LlmCallRecord;
   try {
+    compressOldSnapshots(messages);
     const forced = await llm.chat(messages, concludeTools, { toolChoice: 'required' });
     records.push(forced.record);
     forcedRecord = forced.record;

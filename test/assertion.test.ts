@@ -10,6 +10,13 @@ describe('validateAssertion', () => {
       "await expect(page.locator('#coupon-message')).toContainText('Invalid coupon code')",
       "await expect(page.getByRole('button', { name: 'Apply coupon' })).toBeEnabled()",
       "await expect(page).toHaveURL('http://127.0.0.1:4173/')",
+      "await expect(page.getByRole('link', { name: 'Completed' })).toHaveClass(/selected/)",
+      "await expect(page.getByRole('link', { name: 'All' })).not.toHaveClass(/selected/)",
+      "await expect(page.getByRole('checkbox')).toHaveAttribute('checked', '')",
+      "await expect(page.getByTestId('cart-total')).toHaveCSS('color', 'rgb(0, 0, 0)')",
+      "await expect(page.getByPlaceholder('What needs to be done?')).toBeFocused()",
+      "await expect(page.getByTestId('cart-lines')).toBeEmpty()",
+      "await expect(page.getByTestId('cart-total')).not.toContainText('$5.00')",
     ]) {
       const result = validateAssertion(assertion);
       expect(result.ok, assertion).toBe(true);

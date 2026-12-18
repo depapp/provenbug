@@ -49,7 +49,7 @@ function fakeBrowser(calls: string[]): AgentBrowser {
     },
     async snapshot() {
       calls.push('snapshot');
-      return '[e1] button "Add Widget to cart"';
+      return 'URL: http://127.0.0.1:4173/\nTitle: Test\nDiff: no visible changes\n[e1] button "Add Widget to cart"';
     },
     async click(ref) {
       calls.push(`click ${ref}`);
@@ -62,6 +62,13 @@ function fakeBrowser(calls: string[]): AgentBrowser {
     },
     async press(key) {
       calls.push(`press ${key}`);
+    },
+    async inspect(ref) {
+      calls.push(`inspect ${ref}`);
+      return 'Element [e1] <button>\nAttributes: class="primary"\nClasses: primary\nComputed styles: display=inline-block; visibility=visible; color=rgb(0, 0, 0); text-decoration=none\nouterHTML:\n<button class="primary">Add Widget to cart</button>';
+    },
+    async reset() {
+      calls.push('reset');
     },
     async read() {
       calls.push('read');
@@ -364,7 +371,7 @@ describe('runAgent', () => {
 
     expect(result.reproduced).toBe(false);
     if (result.reproduced) throw new Error('expected not reproduced');
-    expect(result.tried).toEqual(['click e1', 'click e2']);
+    expect(result.tried).toEqual(['Click e1', 'Click e2']);
     expect(result.missing).toContain('2 steps');
     expect(result.steps).toBe(2);
   });
@@ -487,4 +494,158 @@ describe('runAgent', () => {
     expect(repairRequest[repairRequest.length - 1]?.content).toContain('Verification failed: broken selector');
   });
 
+  it('inspects an element without recording an action', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([toolCall('inspect', { ref: 'e1' })]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['Inspected the button'],
+          missing: 'Nothing happened',
+        }),
+      ]),
+    ]);
+    const events: Array<{ tool: string; actionNumber?: number; observation: string }> = [];
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Button looks wrong',
+      onStep: (event) => {
+        events.push({ tool: event.tool, actionNumber: event.actionNumber, observation: event.observation });
+      },
+    });
+
+    expect(result.reproduced).toBe(false);
+    expect(calls).toEqual(['inspect e1']);
+    expect(events[0]?.tool).toBe('inspect');
+    expect(events[0]?.actionNumber).toBeUndefined();
+    expect(events[0]?.observation).toContain('outerHTML');
+    expect(events[0]?.observation).toContain('display=inline-block');
+  });
+
+  it('restarts action numbering after reset and rejects earlier action numbers', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([toolCall('click', { ref: 'e1' }, 'a')]),
+      response([toolCall('reset', {}, 'b')]),
+      response([toolCall('click', { ref: 'e2' }, 'c')]),
+      response([
+        toolCall(
+          'conclude_reproduced',
+          {
+            steps: [2],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
+          },
+          'd',
+        ),
+      ]),
+      response([
+        toolCall(
+          'conclude_reproduced',
+          {
+            steps: [1],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
+          },
+          'e',
+        ),
+      ]),
+    ]);
+    const events: Array<{ actionNumber?: number; observation: string }> = [];
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Removing the item leaves the total unchanged',
+      onStep: (event) => {
+        events.push({ actionNumber: event.actionNumber, observation: event.observation });
+      },
+    });
+
+    expect(result.reproduced).toBe(true);
+    if (!result.reproduced) throw new Error('expected reproduced');
+    expect(result.selectedSteps).toEqual([1]);
+    expect(calls).toEqual(['click e1', 'snapshot', 'reset', 'snapshot', 'click e2', 'snapshot']);
+    expect(events.map((event) => event.actionNumber)).toEqual([1, undefined, 1, undefined, undefined]);
+    expect(events[1]?.observation).toContain('Action numbering restarted');
+    expect(events[3]?.observation).toContain('valid action numbers are 1..1');
+  });
+
+  it('keeps only the latest snapshot in full and compresses older tool results to their diff summary', async () => {
+    const calls: string[] = [];
+    let snapshots = 0;
+    const browser: AgentBrowser = {
+      ...fakeBrowser(calls),
+      async snapshot() {
+        snapshots++;
+        return `URL: http://127.0.0.1:4173/#/step-${snapshots}\nTitle: Test\nDiff: snapshot ${snapshots}\n[e1] button "Add Widget to cart"`;
+      },
+    };
+    const llm = new FakeLlm([
+      response([toolCall('snapshot', {}, 'a')]),
+      response([toolCall('click', { ref: 'e1' }, 'b')]),
+      response([
+        toolCall(
+          'conclude_reproduced',
+          {
+            steps: [1],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
+          },
+          'c',
+        ),
+      ]),
+    ]);
+
+    const result = await runAgent({
+      llm,
+      browser,
+      url: 'http://127.0.0.1:4173',
+      report: 'Removing the item leaves the total unchanged',
+    });
+    expect(result.reproduced).toBe(true);
+
+    const request = llm.seen[2]!;
+    const toolMessages = request.filter((message) => message.role === 'tool');
+    expect(toolMessages).toHaveLength(2);
+    expect(toolMessages[0]?.content).toBe('Diff: snapshot 1');
+    expect(toolMessages[0]?.content).not.toContain('URL:');
+    expect(toolMessages[0]?.content).not.toContain('[e1]');
+    expect(toolMessages[1]?.content).toContain('Action #1: Clicked e1');
+    expect(toolMessages[1]?.content).toContain('URL: http://127.0.0.1:4173/#/step-2');
+    expect(toolMessages[1]?.content).toContain('[e1] button "Add Widget to cart"');
+  });
+
+  it('lists distinct attempted actions instead of an essay when the step budget runs out', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([toolCall('click', { ref: 'e1' }, 'a')]),
+      response([toolCall('click', { ref: 'e1' }, 'b')]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['A very long essay describing every detail of the failed investigation'],
+          missing: 'Still not sure',
+        }),
+      ]),
+    ]);
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Never concludes',
+      maxSteps: 2,
+    });
+
+    expect(result.reproduced).toBe(false);
+    if (result.reproduced) throw new Error('expected not reproduced');
+    expect(result.tried).toEqual(['Click e1']);
+  });
 });

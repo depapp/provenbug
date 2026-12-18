@@ -8,6 +8,11 @@ const WEB_FIRST_MATCHERS = new Set([
   'toBeChecked',
   'toBeEnabled',
   'toBeDisabled',
+  'toHaveClass',
+  'toHaveAttribute',
+  'toHaveCSS',
+  'toBeFocused',
+  'toBeEmpty',
   'toHaveURL',
 ]);
 

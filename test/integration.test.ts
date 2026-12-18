@@ -132,7 +132,13 @@ describe('demo shop integration', () => {
       const text = await session.read();
       expect(text).toContain('Total: $5.00');
       expect(text).not.toContain('$50.00');
-      expect(session.steps.some((step) => step.type === 'fill' && step.code.includes('getByLabel'))).toBe(true);
+      expect(
+        session.steps.some(
+          (step) =>
+            step.type === 'fill' &&
+            step.code.includes("getByRole('textbox', { name: 'Quantity for Widget' })"),
+        ),
+      ).toBe(true);
     } finally {
       await session.close();
     }

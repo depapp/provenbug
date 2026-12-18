@@ -5,7 +5,12 @@ export type ActionRecord =
   | { type: 'click'; ref: string; code: string; description: string }
   | { type: 'fill'; ref: string; text: string; code: string; description: string }
   | { type: 'select'; ref: string; value: string; code: string; description: string }
-  | { type: 'press'; key: string; code: string; description: string };
+  | { type: 'press'; key: string; ref?: string; code: string; description: string };
+
+export interface ElementScope {
+  role: string;
+  text: string;
+}
 
 export interface ElementMeta {
   ref: string;
@@ -20,10 +25,21 @@ export interface ElementMeta {
   text: string;
   value: string;
   checked?: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  expanded?: boolean;
+  pressed?: boolean;
+  ariaCurrent?: string;
+  focused?: boolean;
+  classes: string[];
+  href?: string;
+  scope?: ElementScope;
   cssPath: string;
 }
 
 interface SnapshotPayload {
+  url: string;
+  title: string;
   items: ElementMeta[];
   nextRef: number;
 }
@@ -33,6 +49,15 @@ interface RefEntry {
   locator: Locator;
   code: string;
 }
+
+interface PreviousSnapshot {
+  url: string;
+  title: string;
+  items: Map<string, ElementMeta>;
+}
+
+const MAX_SNAPSHOT_ELEMENTS = 150;
+const MAX_NAME_LENGTH = 160;
 
 const ROLE_LOCATOR_ROLES = new Set([
   'button',
@@ -65,13 +90,18 @@ function isFormControl(meta: ElementMeta): boolean {
   return ['input', 'select', 'textarea'].includes(meta.tag);
 }
 
+function truncate(value: string, max = MAX_NAME_LENGTH): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
 function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Locator; code: string }> {
   const candidates: Array<{ locator: Locator; code: string }> = [];
+  const role = meta.role as Parameters<Page['getByRole']>[0];
 
-  if (meta.testId) {
+  if (ROLE_LOCATOR_ROLES.has(meta.role) && meta.name) {
     candidates.push({
-      locator: page.getByTestId(meta.testId),
-      code: `page.getByTestId(${jsString(meta.testId)})`,
+      locator: page.getByRole(role, { name: meta.name, exact: true }),
+      code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
     });
   }
   if (isFormControl(meta) && meta.label) {
@@ -86,10 +116,24 @@ function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Loca
       code: `page.getByPlaceholder(${jsString(meta.placeholder)})`,
     });
   }
-  if (ROLE_LOCATOR_ROLES.has(meta.role) && meta.name) {
+  if (meta.testId) {
     candidates.push({
-      locator: page.getByRole(meta.role as Parameters<Page['getByRole']>[0], { name: meta.name, exact: true }),
-      code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
+      locator: page.getByTestId(meta.testId),
+      code: `page.getByTestId(${jsString(meta.testId)})`,
+    });
+  }
+  if (meta.scope && ROLE_LOCATOR_ROLES.has(meta.role)) {
+    const scopedRole = meta.scope.role as Parameters<Page['getByRole']>[0];
+    const innerOptions = meta.name ? { name: meta.name, exact: true } : undefined;
+    const innerCode = meta.name
+      ? `getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`
+      : `getByRole(${jsString(meta.role)})`;
+    candidates.push({
+      locator: page
+        .getByRole(scopedRole)
+        .filter({ hasText: meta.scope.text })
+        .getByRole(role, innerOptions),
+      code: `page.getByRole(${jsString(meta.scope.role)}).filter({ hasText: ${jsString(meta.scope.text)} }).${innerCode}`,
     });
   }
   if (!isFormControl(meta) && meta.text) {
@@ -105,26 +149,105 @@ function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Loca
   return candidates;
 }
 
+function formatMetaBrief(meta: ElementMeta): string {
+  return `[${meta.ref}] ${meta.role}`;
+}
+
+function formatValue(value: string): string {
+  return JSON.stringify(truncate(value, 50));
+}
+
+function describeChanges(previous: PreviousSnapshot, payload: SnapshotPayload): string {
+  const changes: string[] = [];
+  const currentMap = new Map(payload.items.map((item) => [item.ref, item]));
+  if (previous.url !== payload.url) changes.push(`URL ${previous.url} -> ${payload.url}`);
+
+  const added = payload.items.filter((item) => !previous.items.has(item.ref));
+  const removed = [...previous.items.values()].filter((item) => !currentMap.has(item.ref));
+  const summarize = (items: ElementMeta[]): string => {
+    const shown = items.slice(0, 3).map(formatMetaBrief).join(', ');
+    return items.length > 3 ? `${shown}, +${items.length - 3} more` : shown;
+  };
+  if (added.length > 0) changes.push(`added ${summarize(added)}`);
+  if (removed.length > 0) changes.push(`removed ${summarize(removed)}`);
+
+  for (const current of payload.items) {
+    const old = previous.items.get(current.ref);
+    if (!old) continue;
+    const label = formatMetaBrief(current);
+    const stateNames = ['checked', 'selected', 'disabled', 'expanded', 'pressed', 'focused'] as const;
+    for (const state of stateNames) {
+      const before = old[state];
+      const after = current[state];
+      if (before !== after && (before !== undefined || after !== undefined)) {
+        changes.push(`${label} ${state} ${before ?? 'unset'} -> ${after ?? 'unset'}`);
+      }
+    }
+    if (old.ariaCurrent !== current.ariaCurrent) {
+      changes.push(
+        `${label} aria-current ${old.ariaCurrent ? formatValue(old.ariaCurrent) : 'unset'} -> ${
+          current.ariaCurrent ? formatValue(current.ariaCurrent) : 'unset'
+        }`,
+      );
+    }
+    const oldClasses = old.classes.join(' ');
+    const newClasses = current.classes.join(' ');
+    if (oldClasses !== newClasses) {
+      changes.push(`${label} class ${formatValue(oldClasses)} -> ${formatValue(newClasses)}`);
+    }
+    if (old.text !== current.text) {
+      changes.push(`${label} text ${formatValue(old.text)} -> ${formatValue(current.text)}`);
+    }
+    if (old.value !== current.value) {
+      changes.push(`${label} value ${formatValue(old.value)} -> ${formatValue(current.value)}`);
+    }
+    if (old.href !== current.href) {
+      changes.push(
+        `${label} href ${old.href !== undefined ? formatValue(old.href) : 'unset'} -> ${
+          current.href !== undefined ? formatValue(current.href) : 'unset'
+        }`,
+      );
+    }
+  }
+
+  if (changes.length === 0) return 'no visible changes';
+  const shown = changes.slice(0, 10);
+  if (changes.length > 10) shown.push(`+${changes.length - 10} more changes`);
+  return shown.join('; ');
+}
+
 export class BrowserSession {
   readonly steps: ActionRecord[] = [];
   readonly consoleErrors: string[] = [];
   readonly failedRequests: string[] = [];
   private nextRef = 1;
   private readonly refs = new Map<string, RefEntry>();
+  private previousSnapshot: PreviousSnapshot | undefined;
+  private startUrl = '';
 
   private constructor(
     private readonly browser: Browser,
-    private readonly context: BrowserContext,
-    private readonly page: Page,
+    private context: BrowserContext,
+    private page: Page,
   ) {
     this.attachListeners();
   }
 
-  static async launch(options: { headless?: boolean } = {}): Promise<BrowserSession> {
-    const browser = await chromium.launch({ headless: options.headless ?? true });
+  private static async createContext(browser: Browser): Promise<BrowserContext> {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     // tsx/esbuild keepNames emits __name() calls inside evaluated functions; provide it in the page.
     await context.addInitScript({ content: 'globalThis.__name = (fn) => fn;' });
+    return context;
+  }
+
+  private configurePage(page: Page): void {
+    page.setDefaultTimeout(3000);
+    page.setDefaultNavigationTimeout(10000);
+  }
+
+  static async launch(options: { headless?: boolean } = {}): Promise<BrowserSession> {
+    const browser = await chromium.launch({ headless: options.headless ?? true });
+    const context = await BrowserSession.createContext(browser);
     const page = await context.newPage();
     page.setDefaultTimeout(3000);
     page.setDefaultNavigationTimeout(10000);
@@ -150,6 +273,7 @@ export class BrowserSession {
   }
 
   async snapshot(): Promise<string> {
+    await this.page.waitForTimeout(50);
     const payload = await this.page.evaluate((startRef: number): SnapshotPayload => {
       const primarySelector = [
         'a[href]',
@@ -265,6 +389,34 @@ export class BrowserSession {
         return parts.join(' > ');
       };
 
+      const getShortClasses = (el: Element): string[] => {
+        const meaningful = Array.from(el.classList).filter(
+          (name) =>
+            name.length <= 30 &&
+            !/^(css|sc|jsx|emotion|styled)-/i.test(name) &&
+            !/^[a-f0-9]{8,}$/i.test(name),
+        );
+        if (meaningful.length === 0 || meaningful.length > 4) return [];
+        const joined = meaningful.join(' ');
+        if (joined.length > 60) return [];
+        return meaningful;
+      };
+
+      const getScope = (el: Element): ElementScope | undefined => {
+        const ancestor = el.parentElement?.closest('li, tr, [role="listitem"], [role="row"]');
+        if (!ancestor) return undefined;
+        const tag = ancestor.tagName.toLowerCase();
+        let role = ancestor.getAttribute('role')?.trim().split(/\s+/)[0];
+        if (!role) {
+          if (tag === 'li') role = 'listitem';
+          else if (tag === 'tr') role = 'row';
+          else return undefined;
+        }
+        const text = normalize((ancestor as HTMLElement).innerText ?? ancestor.textContent);
+        if (!text) return undefined;
+        return { role, text: text.length > 200 ? text.slice(0, 200) : text };
+      };
+
       const isContainerTag = (tag: string): boolean =>
         ['div', 'section', 'article', 'main', 'aside', 'header', 'footer', 'nav', 'form', 'span'].includes(tag);
 
@@ -302,6 +454,38 @@ export class BrowserSession {
         } else if (el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
           value = el.value;
         }
+        if (checked === undefined && el.hasAttribute('aria-checked')) {
+          checked = el.getAttribute('aria-checked') === 'true';
+        }
+
+        let selected: boolean | undefined;
+        if (el instanceof HTMLOptionElement) selected = el.selected;
+        if (el.hasAttribute('aria-selected')) selected = el.getAttribute('aria-selected') === 'true';
+
+        let disabled: boolean | undefined;
+        if (
+          (el instanceof HTMLButtonElement ||
+            el instanceof HTMLInputElement ||
+            el instanceof HTMLSelectElement ||
+            el instanceof HTMLTextAreaElement ||
+            el instanceof HTMLOptGroupElement ||
+            el instanceof HTMLOptionElement) &&
+          el.disabled
+        ) {
+          disabled = true;
+        }
+        if (el.hasAttribute('aria-disabled')) disabled = el.getAttribute('aria-disabled') === 'true';
+
+        const expanded = el.hasAttribute('aria-expanded')
+          ? el.getAttribute('aria-expanded') === 'true'
+          : undefined;
+        const pressed = el.hasAttribute('aria-pressed') ? el.getAttribute('aria-pressed') === 'true' : undefined;
+        const ariaCurrentRaw = el.getAttribute('aria-current');
+        const ariaCurrent = ariaCurrentRaw && ariaCurrentRaw.trim() ? ariaCurrentRaw.trim() : undefined;
+        const focused = document.activeElement === el ? true : undefined;
+        const classes = getShortClasses(el);
+        const href = tag === 'a' && el.hasAttribute('href') ? (el.getAttribute('href') ?? '') : undefined;
+        const scope = getScope(el);
 
         const isForm = ['input', 'select', 'textarea'].includes(tag);
         const textForName = isForm ? '' : text;
@@ -328,16 +512,31 @@ export class BrowserSession {
           text,
           value: isForm ? value : '',
           checked,
+          selected,
+          disabled,
+          expanded,
+          pressed,
+          ariaCurrent,
+          focused,
+          classes,
+          href,
+          scope,
           cssPath: getCssPath(el),
         });
       }
 
-      return { items, nextRef: counter };
+      return { url: location.href, title: document.title, items, nextRef: counter };
     }, this.nextRef);
 
     this.nextRef = payload.nextRef;
+    const previous = this.previousSnapshot;
+    const diff = previous ? describeChanges(previous, payload) : 'initial snapshot';
+    const currentMap = new Map(payload.items.map((item) => [item.ref, item]));
+    this.previousSnapshot = { url: payload.url, title: payload.title, items: currentMap };
+
+    const displayed = payload.items.slice(0, MAX_SNAPSHOT_ELEMENTS);
     const resolved = await Promise.all(
-      payload.items.map(async (meta) => {
+      displayed.map(async (meta) => {
         const candidates = candidateLocators(this.page, meta);
         let chosen = candidates[candidates.length - 1]!;
         for (const candidate of candidates) {
@@ -355,25 +554,50 @@ export class BrowserSession {
     );
 
     this.refs.clear();
-    const lines: string[] = [];
+    const lines: string[] = [`URL: ${payload.url}`, `Title: ${payload.title}`, `Diff: ${diff}`];
     for (const entry of resolved) {
       this.refs.set(entry.meta.ref, entry);
       const { meta } = entry;
       const parts = [`[${meta.ref}]`, meta.role];
-      if (meta.name) parts.push(JSON.stringify(meta.name));
+      if (meta.name) parts.push(JSON.stringify(truncate(meta.name)));
+      if (!meta.name && meta.scope) parts.push(`in=${JSON.stringify(truncate(meta.scope.text, 80))}`);
+      if (meta.checked !== undefined) parts.push(`checked=${meta.checked}`);
+      if (meta.selected !== undefined) parts.push(`selected=${meta.selected}`);
+      if (meta.disabled !== undefined) parts.push(`disabled=${meta.disabled}`);
+      if (meta.expanded !== undefined) parts.push(`expanded=${meta.expanded}`);
+      if (meta.pressed !== undefined) parts.push(`pressed=${meta.pressed}`);
+      if (meta.ariaCurrent !== undefined) parts.push(`aria-current=${JSON.stringify(meta.ariaCurrent)}`);
+      if (meta.focused) parts.push('focused=true');
+      if (meta.classes.length > 0) parts.push(`class=${JSON.stringify(meta.classes.join(' '))}`);
+      if (meta.href !== undefined) parts.push(`href=${JSON.stringify(meta.href)}`);
       if (meta.tag === 'input' && (meta.type === 'checkbox' || meta.type === 'radio')) {
-        parts.push(`checked=${meta.checked ? 'true' : 'false'}`);
+        // checked already rendered above
       } else if (meta.value) {
-        parts.push(`value=${JSON.stringify(meta.value)}`);
+        parts.push(`value=${JSON.stringify(truncate(meta.value))}`);
       }
+      const old = previous?.items.get(meta.ref);
+      if (old && old.text !== meta.text && (old.text || meta.text)) parts.push('(text changed)');
       lines.push(parts.join(' '));
+    }
+    if (payload.items.length > displayed.length) {
+      lines.push(
+        `... snapshot truncated: showing ${displayed.length} of ${payload.items.length} elements`,
+      );
     }
 
     if (this.consoleErrors.length > 0) {
-      lines.push('Console errors:', ...this.consoleErrors.map((error) => `  ${error}`));
+      const shown = this.consoleErrors.slice(-10);
+      lines.push('Console errors:', ...shown.map((error) => `  ${error}`));
+      if (this.consoleErrors.length > shown.length) {
+        lines.push(`  ... ${this.consoleErrors.length - shown.length} earlier errors omitted`);
+      }
     }
     if (this.failedRequests.length > 0) {
-      lines.push('Failed requests:', ...this.failedRequests.map((request) => `  ${request}`));
+      const shown = this.failedRequests.slice(-10);
+      lines.push('Failed requests:', ...shown.map((request) => `  ${request}`));
+      if (this.failedRequests.length > shown.length) {
+        lines.push(`  ... ${this.failedRequests.length - shown.length} earlier requests omitted`);
+      }
     }
     return lines.join('\n');
   }
@@ -385,10 +609,12 @@ export class BrowserSession {
   }
 
   async open(url: string): Promise<void> {
+    this.startUrl = url;
     await this.page.goto(url, { waitUntil: 'load' });
   }
 
   async goto(url: string): Promise<void> {
+    if (!this.startUrl) this.startUrl = url;
     await this.page.goto(url, { waitUntil: 'load' });
     this.steps.push({
       type: 'goto',
@@ -396,6 +622,22 @@ export class BrowserSession {
       code: `await page.goto(${jsString(url)})`,
       description: `Navigate to ${url}`,
     });
+  }
+
+  async reset(): Promise<void> {
+    if (!this.startUrl) throw new Error('Cannot reset before opening the start URL');
+    await this.context.close();
+    this.consoleErrors.length = 0;
+    this.failedRequests.length = 0;
+    this.context = await BrowserSession.createContext(this.browser);
+    this.page = await this.context.newPage();
+    this.configurePage(this.page);
+    this.attachListeners();
+    this.nextRef = 1;
+    this.refs.clear();
+    this.previousSnapshot = undefined;
+    this.steps.length = 0;
+    await this.page.goto(this.startUrl, { waitUntil: 'load' });
   }
 
   private requireRef(ref: string): RefEntry {
@@ -407,12 +649,17 @@ export class BrowserSession {
   async click(ref: string): Promise<void> {
     const entry = this.requireRef(ref);
     await entry.locator.click();
-    const name = entry.meta.name || entry.meta.role;
+    const name = entry.meta.name || entry.meta.label;
+    const description = name
+      ? `Click "${name}"`
+      : entry.meta.scope
+        ? `Click ${entry.meta.role} in "${entry.meta.scope.text}"`
+        : `Click "${entry.meta.role}"`;
     this.steps.push({
       type: 'click',
       ref,
       code: `await ${entry.code}.click()`,
-      description: `Click "${name}"`,
+      description,
     });
   }
 
@@ -443,6 +690,28 @@ export class BrowserSession {
   }
 
   async press(key: string): Promise<void> {
+    const focusedRef = await this.page.evaluate(() => {
+      const active = document.activeElement;
+      return active?.getAttribute('data-provenbug-ref') ?? null;
+    });
+    const entry = focusedRef ? this.refs.get(focusedRef) : undefined;
+    if (entry) {
+      await entry.locator.press(key);
+      const name = entry.meta.label || entry.meta.name;
+      const description = name
+        ? `Press ${key} in "${name}"`
+        : entry.meta.scope
+          ? `Press ${key} in ${entry.meta.role} in "${entry.meta.scope.text}"`
+          : `Press ${key} in "${entry.meta.role}"`;
+      this.steps.push({
+        type: 'press',
+        key,
+        ref: entry.meta.ref,
+        code: `await ${entry.code}.press(${jsString(key)})`,
+        description,
+      });
+      return;
+    }
     await this.page.keyboard.press(key);
     this.steps.push({
       type: 'press',
@@ -450,6 +719,39 @@ export class BrowserSession {
       code: `await page.keyboard.press(${jsString(key)})`,
       description: `Press ${key}`,
     });
+  }
+
+  async inspect(ref: string): Promise<string> {
+    const entry = this.requireRef(ref);
+    const details = await entry.locator.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      const attributes = Array.from(el.attributes).map(
+        (attribute) => `${attribute.name}=${JSON.stringify(attribute.value)}`,
+      );
+      return {
+        outerHTML: el.outerHTML,
+        attributes,
+        classes: Array.from(el.classList),
+        display: style.display,
+        visibility: style.visibility,
+        color: style.color,
+        textDecoration: style.textDecorationLine || style.textDecoration,
+      };
+    });
+    const maxHtml = 1200;
+    const truncated = details.outerHTML.length > maxHtml;
+    const outerHTML = truncated
+      ? `${details.outerHTML.slice(0, maxHtml)}… (truncated, ${details.outerHTML.length} chars total)`
+      : details.outerHTML;
+    const lines = [
+      `Element [${entry.meta.ref}] <${entry.meta.tag}>`,
+      `Attributes: ${details.attributes.length > 0 ? details.attributes.join(', ') : '(none)'}`,
+      `Classes: ${details.classes.length > 0 ? details.classes.join(' ') : '(none)'}`,
+      `Computed styles: display=${details.display}; visibility=${details.visibility}; color=${details.color}; text-decoration=${details.textDecoration}`,
+      'outerHTML:',
+      outerHTML,
+    ];
+    return lines.join('\n');
   }
 
   async read(): Promise<string> {
