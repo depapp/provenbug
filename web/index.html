@@ -7,155 +7,219 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark">ProvenBug</span>
-      <span class="brand-sub">bug report → failing Playwright test</span>
-    </div>
-    <div class="topbar-status">
-      <div class="phase-wrap" title="Current phase">
-        <span class="phase-label">phase</span>
-        <span class="phase" id="phase" data-phase="idle">Idle</span>
-      </div>
-      <div class="timer-wrap" title="Time from submit to verdict">
-        <span class="timer-label">elapsed</span>
-        <span class="timer" id="timer">0.0</span><span class="timer-unit">s</span>
-      </div>
+  <svg class="svg-defs" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <filter id="ink-rough" x="-8%" y="-8%" width="116%" height="116%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.8" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <span class="wordmark">ProvenBug</span>
+      <span class="tagline">Evidence that a bug report becomes a failing Playwright test.</span>
     </div>
   </header>
 
   <main class="layout">
     <div class="col col-left">
-    <form class="panel form-panel" id="run-form" novalidate>
-      <h1 class="panel-title">New run</h1>
-      <label class="field">
-        <span class="field-label">App URL</span>
-        <input id="url" name="url" type="url" placeholder="http://127.0.0.1:4173" autocomplete="off" spellcheck="false" required />
-      </label>
-      <label class="field">
-        <span class="field-label">GitHub issue <span class="optional">optional</span></span>
-        <input id="issue-ref" name="issue" type="text" placeholder="owner/repo#123 or https://github.com/owner/repo/issues/123" autocomplete="off" spellcheck="false" />
-        <span class="issue-load-status" id="issue-status"></span>
-      </label>
-      <label class="field">
-        <span class="field-label">Bug report</span>
-        <textarea id="report" name="report" rows="5" placeholder="Paste the bug report, or enter an issue reference above…"></textarea>
-      </label>
-      <label class="field">
-        <span class="field-label">Fixed build URL <span class="optional">optional</span></span>
-        <input id="fixed-url" name="fixedUrl" type="url" placeholder="http://127.0.0.1:4174" autocomplete="off" spellcheck="false" />
-      </label>
-      <div class="presets">
-        <span class="field-label">Presets</span>
-        <div class="preset-groups" id="presets"></div>
-      </div>
-      <div class="form-actions">
-        <button type="submit" class="primary" id="run-button">Run repro</button>
-        <span class="form-status" id="form-status"></span>
-      </div>
-      <p class="error" id="form-error" hidden></p>
-    </form>
-
-    <article class="panel report-panel" aria-label="Bug report">
-      <div class="issue-head">
-        <span class="issue-badge" id="issue-badge">Report</span>
-        <a class="issue-repo" id="issue-repo">pasted report</a>
-        <span class="issue-state" id="issue-state">report</span>
-      </div>
-      <h2 class="issue-title" id="issue-title">Bug report</h2>
-      <div class="issue-meta" id="issue-meta" hidden>
-        <img class="issue-avatar" id="issue-avatar" alt="" width="24" height="24" />
-        <span class="issue-author" id="issue-author"></span>
-        <span class="issue-dot">·</span>
-        <span class="issue-created" id="issue-created"></span>
-      </div>
-      <div class="issue-labels" id="issue-labels" hidden></div>
-      <pre class="issue-body" id="issue-body">Pick a preset or paste a report to get started.</pre>
-    </article>
-
-    <section class="panel timeline-panel" aria-label="Step timeline">
-      <div class="panel-head">
-        <h2 class="panel-title">Timeline</h2>
-        <span class="timeline-count" id="timeline-count">0 steps</span>
-      </div>
-      <ol class="timeline" id="timeline"></ol>
-      <p class="empty-note" id="timeline-empty">Agent steps will stream here.</p>
-    </section>
-
+      <aside class="filing" id="filing" aria-label="Filing">
+        <button type="button" class="filing-summary" id="filing-summary" aria-expanded="true" aria-controls="filing-body">
+          <span class="filing-summary-label">Filing</span>
+          <span class="filing-summary-value" id="filing-summary-value">New report</span>
+          <span class="filing-summary-action">Change</span>
+        </button>
+        <div class="filing-body" id="filing-body">
+          <form class="run-form" id="run-form" novalidate>
+            <h2 class="rail-heading">Filing</h2>
+            <label class="field">
+              <span class="field-label">App URL</span>
+              <input id="url" name="url" type="url" placeholder="http://127.0.0.1:4173" autocomplete="off" spellcheck="false" required />
+            </label>
+            <label class="field">
+              <span class="field-label">GitHub issue <span class="optional">optional</span></span>
+              <input id="issue-ref" name="issue" type="text" placeholder="owner/repo#123 or issue URL" autocomplete="off" spellcheck="false" />
+              <span class="issue-load-status" id="issue-status"></span>
+            </label>
+            <label class="field">
+              <span class="field-label">Bug report</span>
+              <textarea id="report" name="report" rows="5" placeholder="Paste the bug report, or enter an issue reference above…"></textarea>
+            </label>
+            <label class="field">
+              <span class="field-label">Fixed build URL <span class="optional">optional</span></span>
+              <input id="fixed-url" name="fixedUrl" type="url" placeholder="http://127.0.0.1:4174" autocomplete="off" spellcheck="false" />
+            </label>
+            <div class="presets">
+              <div class="preset-groups" id="presets"></div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="primary" id="run-button">Run repro</button>
+            </div>
+            <span class="form-status" id="form-status"></span>
+            <p class="error" id="form-error" hidden></p>
+          </form>
+        </div>
+      </aside>
     </div>
 
     <div class="col col-right">
-    <section class="panel screenshot-panel" aria-label="Live browser screenshot">
-      <div class="panel-head">
-        <h2 class="panel-title">Live browser</h2>
-        <span class="live-dot" id="live-dot" aria-hidden="true"></span>
-      </div>
-      <div class="screenshot-frame">
-        <img id="screenshot" alt="Live browser screenshot" hidden />
-        <div class="screenshot-empty" id="screenshot-empty">
-          <span class="screenshot-placeholder-mark" aria-hidden="true"></span>
-          <span>Waiting for the first frame…</span>
-        </div>
-      </div>
-    </section>
+      <article class="sheet is-idle" id="sheet" aria-label="Case file">
+        <header class="case-head" id="case-head">
+          <div class="case-head-main">
+            <p class="case-kicker">
+              <span class="case-word" id="issue-badge">Case</span>
+              <span class="case-dash" aria-hidden="true">—</span>
+              <a class="issue-repo" id="issue-repo">no file open</a>
+              <span class="issue-state" id="issue-state"></span>
+            </p>
+            <h2 class="issue-title" id="issue-title">No case open.</h2>
+            <div class="issue-meta" id="issue-meta" hidden>
+              <img class="issue-avatar" id="issue-avatar" alt="" width="24" height="24" hidden />
+              <span class="issue-author" id="issue-author"></span>
+              <span class="issue-dot" aria-hidden="true">·</span>
+              <span class="issue-created" id="issue-created"></span>
+            </div>
+            <div class="issue-labels" id="issue-labels" hidden></div>
+            <pre class="issue-body" id="issue-body">No case open. Choose a report on the left.</pre>
+          </div>
+          <div class="case-clock" aria-label="Elapsed time and phase">
+            <div class="timer-wrap">
+              <span class="timer" id="timer">0.0</span><span class="timer-unit">s</span>
+            </div>
+            <span class="phase" id="phase" data-phase="idle">Idle</span>
+          </div>
+          <div id="verdict-banner" class="verdict" hidden></div>
+        </header>
 
-    <section class="panel result-panel" id="result-panel" aria-label="Result">
-      <div id="verdict-banner" class="verdict" hidden></div>
-      <div id="result-body" hidden>
-        <div class="result-tabs" id="result-tabs" hidden>
-          <button type="button" class="tab is-active" id="tab-details" data-tab="details">Details</button>
-          <button type="button" class="tab" id="tab-comment" data-tab="comment">Comment for the issue</button>
+        <div class="sheet-idle" id="sheet-idle">
+          <h3 class="idle-title">No case open.</h3>
+          <p class="idle-copy">Choose a report on the left.</p>
+          <div class="ruled-lines" aria-hidden="true">
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+            <span class="ruled-line"></span>
+          </div>
         </div>
-        <div id="result-details">
-          <div class="result-grid" id="expected-actual" hidden>
-            <div class="result-cell">
-              <h3>Expected</h3>
-              <p id="expected-text"></p>
+
+        <div class="sheet-content result-panel" id="sheet-content">
+          <div class="result-tabs" id="result-tabs" hidden>
+            <button type="button" class="tab is-active" id="tab-details" data-tab="details">Details</button>
+            <button type="button" class="tab" id="tab-comment" data-tab="comment">Comment for the issue</button>
+          </div>
+
+          <div id="result-body" hidden>
+            <div id="result-details">
+              <section class="exhibit" id="exhibit-a" aria-labelledby="exhibit-a-title">
+                <h2 class="exhibit-title" id="exhibit-a-title"><span class="exhibit-label">Exhibit A</span> Reproduction</h2>
+                <div class="repro-grid">
+                  <figure class="screenshot-panel">
+                    <div class="screenshot-frame">
+                      <img id="screenshot" alt="Live browser screenshot" hidden />
+                      <div class="screenshot-empty" id="screenshot-empty">
+                        <span class="screenshot-placeholder-mark" aria-hidden="true"></span>
+                        <span>Waiting for the first frame…</span>
+                      </div>
+                    </div>
+                    <figcaption class="screenshot-caption">
+                      <span class="live-dot" id="live-dot" aria-hidden="true"></span>
+                      <span id="screenshot-caption">No frame yet.</span>
+                    </figcaption>
+                  </figure>
+
+                  <div class="timeline-panel" aria-label="Step log">
+                    <div class="ledger-head">
+                      <span class="ledger-step-col">Step no.</span>
+                      <div class="ledger-cols">
+                        <span>Action</span>
+                        <span>Model</span>
+                        <span>ms</span>
+                      </div>
+                    </div>
+                    <ol class="timeline" id="timeline"></ol>
+                    <p class="empty-note" id="timeline-empty">Agent steps will stream here.</p>
+                    <p class="timeline-count" id="timeline-count">0 steps</p>
+                  </div>
+                </div>
+              </section>
+
+              <section class="exhibit" id="exhibit-b" hidden aria-labelledby="exhibit-b-title">
+                <h2 class="exhibit-title" id="exhibit-b-title"><span class="exhibit-label">Exhibit B</span> <span id="exhibit-b-name">The test</span></h2>
+                <div class="result-grid" id="expected-actual" hidden>
+                  <div class="result-cell">
+                    <p><span class="lead-in">Expected.</span> <span id="expected-text"></span></p>
+                  </div>
+                  <div class="result-cell">
+                    <p><span class="lead-in">Observed.</span> <span id="actual-text"></span></p>
+                  </div>
+                </div>
+                <div id="not-reproduced" class="not-repro-grid" hidden>
+                  <div>
+                    <h3 class="subhead">What was tried</h3>
+                    <ol id="tried-list"></ol>
+                  </div>
+                  <div>
+                    <h3 class="subhead">What is missing</h3>
+                    <ol id="missing-text"></ol>
+                  </div>
+                </div>
+                <div class="spec-block" id="spec-block" hidden>
+                  <div class="spec-head">
+                    <h3 class="subhead spec-heading">Generated test</h3>
+                    <button type="button" class="copy-btn text-btn" id="copy-button">Copy</button>
+                  </div>
+                  <pre class="code"><code id="spec-code"></code></pre>
+                </div>
+              </section>
+
+              <section class="exhibit" id="exhibit-c" hidden aria-labelledby="exhibit-c-title">
+                <h2 class="exhibit-title" id="exhibit-c-title"><span class="exhibit-label">Exhibit C</span> Verification</h2>
+                <div class="runs-block" id="runs-block" hidden>
+                  <h3 id="runs-title" class="subhead">Verification runs</h3>
+                  <table class="verify-table">
+                    <thead>
+                      <tr>
+                        <th scope="col"></th>
+                        <th scope="col">Run</th>
+                        <th scope="col">Result</th>
+                        <th scope="col">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody id="run-chips"></tbody>
+                    <tbody id="fixed-chips"></tbody>
+                  </table>
+                </div>
+                <p class="stats-prose" id="stats-row" hidden></p>
+              </section>
             </div>
-            <div class="result-cell">
-              <h3>Actual</h3>
-              <p id="actual-text"></p>
+
+            <div id="result-comment" hidden>
+              <div class="comment-head">
+                <h2 class="comment-title">Comment for the issue</h2>
+                <div class="comment-actions">
+                  <button type="button" class="copy-btn text-btn" id="copy-comment-button">Copy</button>
+                  <button type="button" class="copy-btn post-btn text-btn" id="post-comment-button">Post comment</button>
+                </div>
+              </div>
+              <p class="post-reason" id="post-reason" hidden></p>
+              <div class="comment-rendered markdown" id="comment-rendered"></div>
+              <details class="comment-raw">
+                <summary>Markdown</summary>
+                <pre class="code"><code id="comment-raw"></code></pre>
+              </details>
             </div>
           </div>
-          <div id="not-reproduced" hidden>
-            <h3>What was tried</h3>
-            <ul id="tried-list"></ul>
-            <h3>Missing information</h3>
-            <p id="missing-text"></p>
-          </div>
-          <div class="spec-block" id="spec-block" hidden>
-            <div class="spec-head">
-              <h3>Generated spec</h3>
-              <button type="button" class="copy-btn" id="copy-button">Copy</button>
-            </div>
-            <pre class="code"><code id="spec-code"></code></pre>
-          </div>
-          <div class="runs-block" id="runs-block" hidden>
-            <h3 id="runs-title">Verification runs</h3>
-            <div class="chips" id="run-chips"></div>
-            <div class="chips" id="fixed-chips"></div>
-          </div>
-          <div class="stats" id="stats-row" hidden></div>
+
+          <p class="error" id="run-error" hidden></p>
+          <p class="empty-note" id="result-empty" hidden></p>
         </div>
-        <div id="result-comment" hidden>
-          <div class="comment-head">
-            <h3>Comment for the issue</h3>
-            <div class="comment-actions">
-              <button type="button" class="copy-btn" id="copy-comment-button">Copy</button>
-              <button type="button" class="copy-btn post-btn" id="post-comment-button">Post comment</button>
-            </div>
-          </div>
-          <p class="post-reason" id="post-reason" hidden></p>
-          <div class="comment-rendered markdown" id="comment-rendered"></div>
-          <details class="comment-raw">
-            <summary>Markdown</summary>
-            <pre class="code"><code id="comment-raw"></code></pre>
-          </details>
-        </div>
-      </div>
-      <p class="error" id="run-error" hidden></p>
-      <p class="empty-note" id="result-empty">Verdict, generated test and verification runs appear here.</p>
-    </section>
+      </article>
     </div>
   </main>
 

@@ -166,7 +166,7 @@ npm run typecheck # tsc --noEmit
 - `comment.ts` — formats the GitHub issue comment for proven, unproven and not-reproduced results.
 - `github.ts` — issue references, GitHub issue fetch, posting allow-list and comment posting.
 - `cli.ts` — the `provenbug repro` CLI.
-- `server.ts` + `web/` — local web UI with SSE streaming, live screenshots and result tabs.
+- `server.ts` + `web/` — local case-file web UI with SSE streaming, live screenshots, verification exhibits and issue-comment tabs; fonts are bundled locally under `web/fonts`.
 
 `demo/shop/` has the dependency-free buggy shop (`npm run shop`, fixed with `npm run shop:fixed`) and its four reports in `demo/shop/BUGS.md`. `demo/todomvc/` has the real-issue serving script and notes.
 

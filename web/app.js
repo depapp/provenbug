@@ -53,6 +53,9 @@ const PRESETS = [
 const el = (id) => document.getElementById(id);
 
 const form = el('run-form');
+const filing = el('filing');
+const filingSummary = el('filing-summary');
+const filingSummaryValue = el('filing-summary-value');
 const urlInput = el('url');
 const issueInput = el('issue-ref');
 const issueStatus = el('issue-status');
@@ -65,9 +68,11 @@ const formError = el('form-error');
 const timerWrap = document.querySelector('.timer-wrap');
 const timerEl = el('timer');
 const phaseEl = el('phase');
+const sheet = el('sheet');
 const liveDot = el('live-dot');
 const screenshotImg = el('screenshot');
 const screenshotEmpty = el('screenshot-empty');
+const screenshotCaption = el('screenshot-caption');
 const timeline = el('timeline');
 const timelineCount = el('timeline-count');
 const timelineEmpty = el('timeline-empty');
@@ -89,6 +94,10 @@ const tabDetails = el('tab-details');
 const tabComment = el('tab-comment');
 const resultDetails = el('result-details');
 const resultComment = el('result-comment');
+const exhibitA = el('exhibit-a');
+const exhibitB = el('exhibit-b');
+const exhibitBName = el('exhibit-b-name');
+const exhibitC = el('exhibit-c');
 const expectedActual = el('expected-actual');
 const expectedText = el('expected-text');
 const actualText = el('actual-text');
@@ -123,6 +132,9 @@ let currentPost = null;
 let issuePreviewRef = '';
 let previewRequest = 0;
 let issueDebounce = null;
+let currentUrl = '';
+let currentFilingLabel = '';
+let currentSpecText = '';
 
 /* Timer */
 
@@ -172,6 +184,17 @@ function showFormError(message) {
   formError.hidden = !message;
 }
 
+function updateFilingSummary() {
+  if (!filingSummaryValue) return;
+  const label = currentFilingLabel || 'New report';
+  filingSummaryValue.textContent = label.length > 54 ? `${label.slice(0, 51)}…` : label;
+}
+
+function setFilingCollapsed(collapsed) {
+  filing.classList.toggle('is-collapsed', collapsed);
+  filingSummary.setAttribute('aria-expanded', String(!collapsed));
+}
+
 /* Report card */
 
 function setRepoLink(text, href) {
@@ -198,28 +221,33 @@ function renderPastedReport(report) {
   currentIssue = null;
   currentPost = null;
   const text = String(report ?? '').trim();
-  issueBadge.textContent = 'Report';
+  issueBadge.textContent = 'Case';
   setRepoLink('pasted report', null);
-  issueState.textContent = 'report';
+  issueState.textContent = '';
   issueState.className = 'issue-state';
-  issueMeta.hidden = true;
   issueLabels.hidden = true;
   issueLabels.textContent = '';
   issueAvatar.removeAttribute('src');
+  issueAvatar.hidden = true;
   if (!text) {
-    issueTitle.textContent = 'Bug report';
-    issueBody.textContent = 'Pick a preset or paste a report to get started.';
+    issueTitle.textContent = 'No case open.';
+    issueMeta.hidden = true;
+    issueBody.textContent = 'No case open. Choose a report on the left.';
     return;
   }
   const firstLine = text.split('\n')[0] || 'Bug report';
-  issueTitle.textContent = firstLine.length > 90 ? `${firstLine.slice(0, 87)}…` : firstLine;
+  const clipped = firstLine.slice(0, 87).trimEnd().replace(/[.,;:]+$/, '');
+  issueTitle.textContent = firstLine.length > 90 ? `${clipped}…` : firstLine;
+  issueMeta.hidden = false;
+  issueAuthor.textContent = 'Pasted report';
+  issueCreated.textContent = formatDate(new Date().toISOString());
   issueBody.textContent = text;
 }
 
 function renderIssueCard(issue, post) {
   currentIssue = issue;
   currentPost = post || null;
-  issueBadge.textContent = 'Issue';
+  issueBadge.textContent = 'Case';
   setRepoLink(`${issue.owner}/${issue.repo}#${issue.number}`, issue.htmlUrl);
   issueState.textContent = issue.state || 'open';
   issueState.className = `issue-state${issue.state === 'closed' ? ' closed' : ''}`;
@@ -261,8 +289,9 @@ async function loadIssuePreview(ref, options = {}) {
   const request = ++previewRequest;
   issueStatus.textContent = 'Loading issue…';
   if (!currentIssue || issuePreviewRef !== value) {
-    issueBadge.textContent = 'Issue';
+    issueBadge.textContent = 'Case';
     setRepoLink(value, null);
+    issueState.textContent = '';
     issueTitle.textContent = 'Loading issue…';
     issueBody.textContent = '';
   }
@@ -298,6 +327,7 @@ async function loadIssuePreview(ref, options = {}) {
 
 issueInput.addEventListener('input', () => {
   if (issueDebounce !== null) window.clearTimeout(issueDebounce);
+  currentFilingLabel = '';
   const value = issueInput.value.trim();
   if (!value) {
     issueStatus.textContent = '';
@@ -315,6 +345,7 @@ issueInput.addEventListener('blur', () => {
 });
 
 reportInput.addEventListener('input', () => {
+  currentFilingLabel = '';
   if (issueInput.value) {
     issueInput.value = '';
     issuePreviewRef = '';
@@ -331,6 +362,8 @@ function applyPreset(preset) {
   if (!finished) return;
   urlInput.value = preset.url;
   fixedUrlInput.value = preset.fixedUrl || '';
+  currentFilingLabel = preset.label;
+  updateFilingSummary();
   showFormError('');
   if (preset.issue) {
     issueInput.value = preset.issue;
@@ -356,7 +389,7 @@ function renderPresets() {
   for (const [group, items] of groups) {
     const wrap = document.createElement('div');
     wrap.className = 'preset-group';
-    const label = document.createElement('span');
+    const label = document.createElement('h3');
     label.className = 'preset-group-label';
     label.textContent = group;
     wrap.appendChild(label);
@@ -388,6 +421,22 @@ function showResultPanel() {
   resultBody.hidden = false;
   resultEmpty.hidden = true;
   resultTabs.hidden = false;
+  resultDetails.hidden = resultComment.hidden === false;
+}
+
+function activateSheet() {
+  sheet.classList.remove('is-idle');
+  resultBody.hidden = false;
+  resultEmpty.hidden = true;
+  resultDetails.hidden = false;
+  resultComment.hidden = true;
+  resultTabs.hidden = true;
+  exhibitA.hidden = false;
+}
+
+function setIdleSheet() {
+  sheet.classList.add('is-idle');
+  resultBody.hidden = true;
 }
 
 function setActiveTab(tab) {
@@ -406,15 +455,21 @@ function resetRunView() {
   timelineEmpty.hidden = false;
   clearScreenshot();
   liveDot.classList.remove('active');
+  currentUrl = '';
+  currentSpecText = '';
+  if (exhibitBName) exhibitBName.textContent = 'The test';
   verdictBanner.hidden = true;
   verdictBanner.className = 'verdict';
   verdictBanner.textContent = '';
   resultBody.hidden = true;
-  resultEmpty.hidden = false;
+  resultEmpty.hidden = true;
   resultTabs.hidden = true;
   resultDetails.hidden = false;
   resultComment.hidden = true;
   setActiveTab('details');
+  exhibitB.hidden = true;
+  exhibitC.hidden = true;
+  exhibitA.hidden = false;
   expectedActual.hidden = true;
   notReproduced.hidden = true;
   specBlock.hidden = true;
@@ -432,6 +487,7 @@ function resetRunView() {
   runError.hidden = true;
   runError.textContent = '';
   sawVerify = false;
+  setIdleSheet();
   setPhase('Idle', 'idle');
 }
 
@@ -440,6 +496,7 @@ function clearScreenshot() {
   screenshotImg.hidden = true;
   screenshotImg.removeAttribute('src');
   screenshotEmpty.hidden = false;
+  if (screenshotCaption) screenshotCaption.textContent = 'No frame yet.';
 }
 
 function showScreenshot(source) {
@@ -471,8 +528,13 @@ screenshotImg.addEventListener('error', () => {
 
 function addStep(event) {
   timelineEmpty.hidden = true;
+  for (const child of timeline.children) child.classList.remove('is-current');
   const item = document.createElement('li');
-  item.className = 'step';
+  item.className = 'step is-current';
+
+  const marker = document.createElement('span');
+  marker.className = 'step-marker';
+  marker.setAttribute('aria-hidden', 'true');
 
   const badge = document.createElement('span');
   badge.className = 'step-badge';
@@ -493,30 +555,32 @@ function addStep(event) {
   const description = document.createElement('span');
   description.className = 'step-desc';
   description.textContent = event.description || event.tool || 'Step';
-  const meta = document.createElement('span');
-  meta.className = 'step-meta';
-  const parts = [];
-  if (event.model) parts.push(event.model);
-  if (typeof event.ms === 'number') parts.push(`${Math.round(event.ms)}ms`);
-  parts.push(`turn ${event.step}`);
-  meta.textContent = parts.join(' · ');
-  line.append(description, meta);
+  const model = document.createElement('span');
+  model.className = 'step-model';
+  model.textContent = event.model || '—';
+  const ms = document.createElement('span');
+  ms.className = 'step-ms';
+  ms.textContent = typeof event.ms === 'number' ? `${Math.round(event.ms)} ms` : '—';
+  line.append(description, model, ms);
   main.appendChild(line);
 
   if (event.observation) {
     const details = document.createElement('details');
+    details.className = 'step-observation';
     const summary = document.createElement('summary');
-    summary.textContent = 'observation';
+    summary.textContent = 'Observation';
     const pre = document.createElement('pre');
     pre.textContent = event.observation;
     details.append(summary, pre);
     main.appendChild(details);
   }
 
-  item.append(badge, main);
+  item.append(marker, badge, main);
   timeline.appendChild(item);
   timeline.scrollTop = timeline.scrollHeight;
   timelineCount.textContent = `${timeline.children.length} step${timeline.children.length === 1 ? '' : 's'}`;
+  const stepLabel = event.actionNumber ? `Step ${event.actionNumber}` : 'Step';
+  screenshotCaption.textContent = [currentUrl, stepLabel, event.description || event.tool].filter(Boolean).join(' · ');
 }
 
 /* Spec rendering */
@@ -541,15 +605,34 @@ function highlight(code) {
 
 function renderConclusion(expected, actual) {
   expectedActual.hidden = false;
+  exhibitB.hidden = false;
   showResultPanel();
   expectedText.textContent = expected || '—';
   actualText.textContent = actual || '—';
 }
 
 function renderSpec(spec) {
+  currentSpecText = String(spec ?? '');
   specBlock.hidden = false;
+  exhibitB.hidden = false;
   showResultPanel();
-  specCode.innerHTML = highlight(spec);
+  const lines = currentSpecText.replace(/\r/g, '').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  let assertionIndex = -1;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (/\bexpect\s*\(/.test(lines[index])) {
+      assertionIndex = index;
+      break;
+    }
+  }
+  specCode.innerHTML = lines
+    .map((line, index) => {
+      const assertion = index === assertionIndex;
+      const cls = assertion ? 'code-line assertion-line' : 'code-line';
+      const note = assertion ? '<span class="fails-note">fails here</span>' : '';
+      return `<span class="${cls}">${highlight(line) || ' '}${note}</span>`;
+    })
+    .join('\n');
 }
 
 /* Markdown rendering for the issue comment */
@@ -670,7 +753,7 @@ function renderMarkdown(markdown) {
   return html.join('\n');
 }
 
-/* Verification chips */
+/* Verification table */
 
 function runChipLabel(run) {
   switch (run.kind) {
@@ -688,17 +771,38 @@ function runChipLabel(run) {
 }
 
 function makeRunChip(run, index) {
-  const chip = document.createElement('span');
+  const row = document.createElement('tr');
   const style = run.kind === 'passed' ? 'pass' : run.kind === 'assertion' ? 'fail' : 'broken';
-  chip.className = `chip ${style} chip-in`;
-  const seconds = typeof run.durationMs === 'number' ? ` · ${(run.durationMs / 1000).toFixed(2)}s` : '';
-  chip.textContent = `Run ${index + 1} · ${runChipLabel(run)}${seconds}`;
-  return chip;
+  row.className = `run-row ${style} chip-in`;
+
+  const markCell = document.createElement('td');
+  markCell.className = 'run-mark-cell';
+  const mark = document.createElement('span');
+  mark.className = 'run-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = run.kind === 'passed' ? '✓' : '×';
+  markCell.appendChild(mark);
+
+  const labelCell = document.createElement('td');
+  labelCell.className = 'run-label';
+  labelCell.textContent = `Run ${index + 1}`;
+
+  const resultCell = document.createElement('td');
+  resultCell.className = 'run-result';
+  resultCell.textContent = runChipLabel(run);
+
+  const timeCell = document.createElement('td');
+  timeCell.className = 'run-time';
+  timeCell.textContent = typeof run.durationMs === 'number' ? `${(run.durationMs / 1000).toFixed(2)} s` : '—';
+
+  row.append(markCell, labelCell, resultCell, timeCell);
+  return row;
 }
 
 function renderVerification(attempt, result) {
   sawVerify = true;
   runsBlock.hidden = false;
+  exhibitC.hidden = false;
   showResultPanel();
   runsTitle.textContent = `Verification runs · attempt ${attempt}`;
   runChips.textContent = '';
@@ -715,13 +819,35 @@ function renderVerification(attempt, result) {
 
 function renderFixed(event) {
   runsBlock.hidden = false;
+  exhibitC.hidden = false;
   showResultPanel();
   fixedChips.textContent = '';
-  const chip = document.createElement('span');
-  chip.className = `chip ${event.passes ? 'pass' : 'fail'} chip-in`;
-  const seconds = typeof event.seconds === 'number' ? ` · ${Number(event.seconds).toFixed(2)}s` : '';
-  chip.textContent = `Fixed build · ${event.passes ? 'passed' : 'did not pass'}${seconds}`;
-  fixedChips.appendChild(chip);
+  const passes = Boolean(event.passes);
+  const row = document.createElement('tr');
+  row.className = `run-row fixed-row ${passes ? 'pass' : 'fail'} chip-in`;
+
+  const markCell = document.createElement('td');
+  markCell.className = 'run-mark-cell';
+  const mark = document.createElement('span');
+  mark.className = 'run-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = passes ? '✓' : '×';
+  markCell.appendChild(mark);
+
+  const labelCell = document.createElement('td');
+  labelCell.className = 'run-label';
+  labelCell.textContent = 'Fixed build';
+
+  const resultCell = document.createElement('td');
+  resultCell.className = 'run-result';
+  resultCell.textContent = passes ? 'passed' : 'did not pass';
+
+  const timeCell = document.createElement('td');
+  timeCell.className = 'run-time';
+  timeCell.textContent = typeof event.seconds === 'number' ? `${Number(event.seconds).toFixed(2)} s` : '—';
+
+  row.append(markCell, labelCell, resultCell, timeCell);
+  fixedChips.appendChild(row);
 }
 
 /* Comment tab */
@@ -775,32 +901,23 @@ function formatTokens(value) {
 }
 
 function renderStats(stats) {
-  const models = (stats.models || [])
-    .map((entry) => `${entry.model} ×${entry.calls}`)
-    .join(', ');
-  const entries = [
-    ['turns', String(stats.turns ?? stats.llmCalls ?? '—')],
-    ['actions', String(stats.actions ?? '—')],
-    ['agent', `${stats.agent?.seconds ?? '—'}s`],
-    ['verification', `${stats.verification?.seconds ?? '—'}s`],
-    ['tokens', formatTokens(stats.tokens)],
-    ['cost', formatCost(stats.cost)],
-    ['models', models || stats.model || 'unknown'],
+  const turns = Number(stats.turns ?? stats.llmCalls ?? 0);
+  const actions = Number(stats.actions ?? 0);
+  const seconds = Number(stats.seconds ?? stats.agent?.seconds ?? 0);
+  const modelList = (stats.models || [])
+    .filter((entry) => entry.model)
+    .map((entry) => `${entry.model} ×${entry.calls}`);
+  const models = modelList.length > 0 ? modelList.join(' and ') : stats.model || 'unknown';
+  const parts = [
+    `${turns} model turn${turns === 1 ? '' : 's'}`,
+    `${actions} browser action${actions === 1 ? '' : 's'}`,
+    `${seconds.toFixed(1)} s`,
+    `${formatTokens(stats.tokens)} tokens`,
+    formatCost(stats.cost),
   ];
-  statsRow.textContent = '';
-  for (const [label, value] of entries) {
-    const stat = document.createElement('div');
-    stat.className = 'stat';
-    const statLabel = document.createElement('span');
-    statLabel.className = 'stat-label';
-    statLabel.textContent = label;
-    const statValue = document.createElement('span');
-    statValue.className = 'stat-value';
-    statValue.textContent = value;
-    stat.append(statLabel, statValue);
-    statsRow.appendChild(stat);
-  }
+  statsRow.textContent = `${parts.join(', ')}; served by ${models}.`;
   statsRow.hidden = false;
+  exhibitC.hidden = false;
 }
 
 function renderVerdict(result) {
@@ -811,19 +928,21 @@ function renderVerdict(result) {
     verdictBanner.textContent = 'PROVEN';
     setPhase('Proven', 'proven');
   } else if (result.verdict === 'not_reproduced') {
-    verdictBanner.className = 'verdict neutral';
-    verdictBanner.textContent = 'COULD NOT REPRODUCE';
-    setPhase('Could not reproduce', 'not_reproduced');
+    verdictBanner.className = 'verdict not-reproduced';
+    verdictBanner.textContent = 'NOT REPRODUCED';
+    setPhase('Not reproduced', 'not_reproduced');
   } else {
-    verdictBanner.className = 'verdict neutral';
+    verdictBanner.className = 'verdict unproven';
     verdictBanner.textContent = 'UNPROVEN';
-    setPhase('Unverified', 'unverified');
+    setPhase('Unproven', 'unproven');
   }
 
   if (result.verdict === 'not_reproduced') {
+    if (exhibitBName) exhibitBName.textContent = 'Findings';
     expectedActual.hidden = true;
     specBlock.hidden = true;
     notReproduced.hidden = false;
+    exhibitB.hidden = false;
     triedList.textContent = '';
     for (const item of result.tried || []) {
       const li = document.createElement('li');
@@ -835,13 +954,29 @@ function renderVerdict(result) {
       li.textContent = 'Explored the page and attempted the reported flow';
       triedList.appendChild(li);
     }
-    missingText.textContent = result.missing || 'The report did not provide enough detail to reproduce the issue.';
+    missingText.textContent = '';
+    const missing = String(
+      result.missing || 'The report did not provide enough detail to reproduce the issue.',
+    ).trim();
+    const missingItems = missing
+      .split(/\n+/)
+      .flatMap((line) => line.split(/(?<=[.!?])\s+(?=[A-Z0-9])/))
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    for (const item of missingItems.length ? missingItems : [missing]) {
+      const li = document.createElement('li');
+      li.textContent = item;
+      missingText.appendChild(li);
+    }
   } else {
+    if (exhibitBName) exhibitBName.textContent = 'The test';
     notReproduced.hidden = true;
     expectedActual.hidden = false;
+    exhibitB.hidden = false;
     expectedText.textContent = result.expected || '—';
     actualText.textContent = result.actual || '—';
     if (result.spec) renderSpec(result.spec);
+    else specBlock.hidden = true;
   }
 
   if (!sawVerify && result.verification) {
@@ -859,7 +994,7 @@ function renderVerdict(result) {
   renderComment(result);
   setLocked(false);
   liveDot.classList.remove('active');
-  if (!currentIssue) issueState.textContent = 'report';
+  if (!currentIssue) issueState.textContent = '';
   setFormStatus(
     result.verdict === 'proven'
       ? 'Proven'
@@ -900,6 +1035,9 @@ function applyEvent(event) {
       } else {
         updateReportCard(event.report);
       }
+      activateSheet();
+      currentUrl = event.url || '';
+      screenshotCaption.textContent = currentUrl || 'No frame yet.';
       setPhase('Reproducing', 'reproducing');
       break;
     case 'phase':
@@ -915,9 +1053,9 @@ function applyEvent(event) {
       } else if (event.phase === 'proven') {
         setPhase('Proven', 'proven');
       } else if (event.phase === 'not_reproduced') {
-        setPhase('Could not reproduce', 'not_reproduced');
+        setPhase('Not reproduced', 'not_reproduced');
       } else if (event.phase === 'unverified') {
-        setPhase('Unverified', 'unverified');
+        setPhase('Unproven', 'unverified');
       }
       break;
     case 'step':
@@ -1013,9 +1151,15 @@ form.addEventListener('submit', async (event) => {
     }
   }
 
+  if (!currentFilingLabel) {
+    currentFilingLabel = issueRef || (report.split('\n')[0] || 'Report').slice(0, 60);
+  }
+  updateFilingSummary();
   resetRunView();
   if (!issueRef) renderPastedReport(report);
-  issueState.textContent = 'reproducing';
+  activateSheet();
+  if (window.matchMedia('(max-width: 900px)').matches) setFilingCollapsed(true);
+  issueState.textContent = currentIssue ? 'reproducing' : '';
   finished = false;
   sawVerify = false;
   setLocked(true);
@@ -1054,10 +1198,15 @@ form.addEventListener('submit', async (event) => {
   connectEvents(currentId);
 });
 
-/* Tabs and copy buttons */
+/* Tabs, filing summary and copy buttons */
 
 tabDetails.addEventListener('click', () => setActiveTab('details'));
 tabComment.addEventListener('click', () => setActiveTab('comment'));
+
+filingSummary.addEventListener('click', () => {
+  const collapsed = filing.classList.contains('is-collapsed');
+  setFilingCollapsed(!collapsed);
+});
 
 async function copyText(text, button) {
   if (!text) return;
@@ -1091,7 +1240,7 @@ async function copyText(text, button) {
   }, 1400);
 }
 
-copyButton.addEventListener('click', () => copyText(specCode.textContent || '', copyButton));
+copyButton.addEventListener('click', () => copyText(currentSpecText || specCode.textContent || '', copyButton));
 copyCommentButton.addEventListener('click', () => copyText(commentRaw.textContent || '', copyCommentButton));
 
 postCommentButton.addEventListener('click', async () => {

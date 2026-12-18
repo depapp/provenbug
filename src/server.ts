@@ -54,11 +54,20 @@ interface RunState {
   done: boolean;
 }
 
+const FONT_TYPE = 'font/woff2';
+
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/fonts/newsreader-latin-400-normal.woff2': { file: 'fonts/newsreader-latin-400-normal.woff2', type: FONT_TYPE },
+  '/fonts/newsreader-latin-400-italic.woff2': { file: 'fonts/newsreader-latin-400-italic.woff2', type: FONT_TYPE },
+  '/fonts/newsreader-latin-500-normal.woff2': { file: 'fonts/newsreader-latin-500-normal.woff2', type: FONT_TYPE },
+  '/fonts/newsreader-latin-600-normal.woff2': { file: 'fonts/newsreader-latin-600-normal.woff2', type: FONT_TYPE },
+  '/fonts/ibm-plex-mono-latin-400-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-400-normal.woff2', type: FONT_TYPE },
+  '/fonts/ibm-plex-mono-latin-500-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-500-normal.woff2', type: FONT_TYPE },
+  '/fonts/ibm-plex-mono-latin-600-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-600-normal.woff2', type: FONT_TYPE },
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
