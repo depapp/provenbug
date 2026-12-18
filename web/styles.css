@@ -1763,14 +1763,21 @@ body.sidebar-collapsed .sidebar-footer {
   margin-top: 32px;
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 1024px) {
   .detail-grid {
-    grid-template-columns: minmax(0, 1fr) 26rem;
+    grid-template-columns: minmax(0, 1fr) 22rem;
   }
 
   #detail-inspector {
     position: sticky;
     top: 80px;
+    align-self: start;
+  }
+}
+
+@media (min-width: 1280px) {
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr) 26rem;
   }
 }
 
@@ -1964,7 +1971,7 @@ body.sidebar-collapsed .sidebar-footer {
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 1280px) {
   .trace-head,
   .trace-row {
     grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
@@ -2617,6 +2624,30 @@ body.sidebar-collapsed .sidebar-footer {
   .inspector-title {
     font-size: 18px;
     line-height: 26px;
+  }
+
+  .trace-head {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .trace-head > span:first-child {
+    display: none;
+  }
+
+  .trace-gridlines {
+    display: none;
+  }
+
+  .trace-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .trace-step,
+  .trace-timeline {
+    width: 100%;
   }
 
   .proof-inner {

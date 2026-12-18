@@ -31,6 +31,9 @@ const ICONS = {
   keyboard:
     '<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  'scan-eye':
+    '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="1"/><path d="M18.944 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.888 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 13.888 0"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   book: '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
   'circle-check': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
   'x-circle': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
@@ -991,11 +994,11 @@ function computeRunStats() {
   return { total, proven, running, finished: finished.length, median, spend, calls };
 }
 
-function statCardHtml(label, value, helper, helperClass = '', key = label) {
+function statCardHtml(label, value, helper, helperClass = '', key = label, helperTitle = helper) {
   return `<div class="stat-card animate-rise">
     <p class="stat-label">${esc(label)}</p>
     <p class="stat-value" data-roll="${esc(value)}" data-roll-key="${esc(key)}">${esc(value)}</p>
-    ${helper ? `<p class="stat-helper ${helperClass}" title="${esc(helper)}">${esc(helper)}</p>` : ''}
+    ${helper ? `<p class="stat-helper ${helperClass}" title="${esc(helperTitle)}">${esc(helper)}</p>` : ''}
   </div>`;
 }
 
@@ -1490,6 +1493,25 @@ function detailTitle(detail) {
   return 'Run';
 }
 
+function shortModelName(model) {
+  const name = String(model || '').trim();
+  return (
+    name
+      .replace(/-\d{4}[-_]?\d{2}[-_]?\d{2}(?:-ultrafast)?$/i, '')
+      .replace(/-\d{8}(?:-ultrafast)?$/i, '')
+      .replace(/-\d+-ultrafast$/i, '')
+      .replace(/-\d{4}$/i, '') || name
+  );
+}
+
+function modelCostHelper(modelNames) {
+  if (modelNames.length === 0) return { helper: 'served by —', title: 'served by —' };
+  if (modelNames.length === 1) {
+    return { helper: `served by ${shortModelName(modelNames[0])}`, title: `served by ${modelNames[0]}` };
+  }
+  return { helper: `served by ${modelNames.length} models`, title: `served by ${modelNames.join(', ')}` };
+}
+
 function detailStatsData(detail) {
   const status = getDetailStatus(detail);
   const result = detail.result;
@@ -1522,6 +1544,7 @@ function detailStatsData(detail) {
   const verdictWord = status === 'not_reproduced' ? 'Not reproduced' : status === 'running' ? 'Running' : status === 'proven' ? 'Proven' : 'Unproven';
   const verdictColor = status === 'proven' ? 'danger' : status === 'not_reproduced' ? 'muted' : status === 'unproven' ? 'warning' : 'primary';
   const verdictColorValue = verdictColor === 'muted' ? 'var(--muted-foreground)' : `var(--${verdictColor})`;
+  const costHelper = modelCostHelper(modelNames);
   return {
     status,
     verdictWord,
@@ -1532,7 +1555,8 @@ function detailStatsData(detail) {
     tokensValue,
     tokensHelper: plural(calls, 'model call'),
     costValue,
-    costHelper: modelNames.length ? `served by ${modelNames.join(', ')}` : 'served by —',
+    costHelper: costHelper.helper,
+    costHelperTitle: costHelper.title,
   };
 }
 
@@ -1548,7 +1572,7 @@ function renderDetailStats(detail) {
     </div>
     ${statCardHtml('Duration', data.durationValue, detail.finished ? 'Submit to verdict' : 'Still running', detail.finished ? '' : 'primary').replace('data-roll=', 'data-detail-duration data-roll=')}
     ${statCardHtml('Tokens', data.tokensValue, data.tokensHelper)}
-    ${statCardHtml('Cost', data.costValue, data.costHelper)}
+    ${statCardHtml('Cost', data.costValue, data.costHelper, '', 'Cost', data.costHelperTitle)}
   `;
   // Duration is live, do not run a roll-up over it.
   const duration = host.querySelector('[data-detail-duration]');
@@ -1640,8 +1664,10 @@ function stepKind(tool) {
   if (name === 'fill') return { kind: 'agent', color: 'var(--node-agent)', label: 'Agent', icon: 'fill' };
   if (name === 'select') return { kind: 'agent', color: 'var(--node-agent)', label: 'Agent', icon: 'select' };
   if (name === 'press') return { kind: 'agent', color: 'var(--node-agent)', label: 'Agent', icon: 'keyboard' };
-  if (name === 'inspect') return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'search' };
-  if (name === 'read' || name === 'read_page') return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'book' };
+  if (name === 'inspect' || name === 'snapshot') {
+    return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'scan-eye' };
+  }
+  if (name === 'read' || name === 'read_page') return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'eye' };
   if (name === 'reset') return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'rotate-ccw' };
   if (name.startsWith('conclude')) return { kind: 'logic', color: 'var(--node-logic)', label: 'Logic', icon: name.includes('not') ? 'x-circle' : 'circle-check' };
   return { kind: 'tool', color: 'var(--node-tool)', label: 'Tool', icon: 'terminal' };
@@ -2032,8 +2058,9 @@ function specAssertionLine(spec, proof) {
 }
 
 function renderSpecLines(spec, assertionLine) {
-  return String(spec || '')
-    .split('\n')
+  const lines = String(spec || '').split('\n');
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+  return lines
     .map((line, index) => {
       const number = index + 1;
       const isAssertion = number === assertionLine;
