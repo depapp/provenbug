@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -244,6 +246,25 @@ describe('demo shop integration', () => {
       const fixed = await verifySpec(fixedSpec, entry.assertion, { runs: 1 });
       expect(fixed.runs[0]?.kind, `${entry.name} on fixed shop`).toBe('passed');
       expect(fixed.runs[0]?.failed, `${entry.name} passes on fixed shop`).toBe(false);
+    }
+  });
+
+
+  it('runs verification from a consumer cwd that has no Playwright installed', async () => {
+    const steps = [
+      step('goto', `await page.goto('${baseUrl}')`),
+      step('click', "await page.getByRole('button', { name: 'Add Widget to cart' }).click()"),
+      step('click', "await page.getByRole('button', { name: 'Remove Widget from cart' }).click()"),
+    ];
+    const assertion = "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')";
+    const spec = generateSpec({ steps, assertion });
+    const consumerCwd = await mkdtemp(path.join(os.tmpdir(), 'provenbug-consumer-'));
+    try {
+      const verification = await verifySpec(spec, assertion, { runs: 1, cwd: consumerCwd });
+      expect(verification.proven).toBe(true);
+      expect(verification.runs[0]?.kind).toBe('assertion');
+    } finally {
+      await rm(consumerCwd, { recursive: true, force: true });
     }
   });
 

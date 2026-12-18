@@ -21,9 +21,9 @@ runs:
     - name: Install ProvenBug dependencies
       shell: bash
       run: |
-        if [ ! -d "${{ github.action_path }}/node_modules" ]; then
-          (cd "${{ github.action_path }}" && npm ci && npx playwright install chromium --with-deps)
-        fi
+        cd "${{ github.action_path }}"
+        npm ci
+        ./node_modules/.bin/playwright install chromium --with-deps
     - name: Start app
       if: inputs.start-command != ''
       shell: bash

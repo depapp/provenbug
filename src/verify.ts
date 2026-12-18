@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 import { expect as playwrightExpect } from '@playwright/test';
 import { applyAssertion, parseAssertion, serializeTarget, type ParsedAssertion } from './assertion.js';
@@ -233,16 +235,16 @@ async function executeSpecRuns(
   runCount: number,
   options: VerifyOptions,
 ): Promise<RunOutcome[]> {
-  const cwd = options.cwd ?? process.cwd();
   const timeoutMs = options.timeoutMs ?? 60_000;
   const assertionLine = findAssertionLine(spec, assertion);
-  const scratchRoot = path.join(cwd, '.scratch');
+  const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const scratchRoot = path.join(packageRoot, '.scratch');
   await mkdir(scratchRoot, { recursive: true });
   const dir = await mkdtemp(path.join(scratchRoot, 'verify-'));
   const specFile = path.join(dir, 'repro.spec.ts');
   const configFile = path.join(dir, 'playwright.config.mjs');
   const reportFile = path.join(dir, 'report.json');
-  const cli = path.join(cwd, 'node_modules', '@playwright', 'test', 'cli.js');
+  const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
 
   const config = `export default {
   testDir: '.',
