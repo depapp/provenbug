@@ -4,7 +4,7 @@ import type { ActionRecord } from '../src/browser.js';
 import { GitHubRateLimitError, type IssueDetails } from '../src/github.js';
 import type { ProgressEvent, ReproResult } from '../src/run.js';
 import type { RunOutcome, VerifyResult } from '../src/verify.js';
-import { createProvenBugServer, type Runner, type RunnerInput } from '../src/server.js';
+import { createProvenBugServer, resolveListenHost, type Runner, type RunnerInput } from '../src/server.js';
 
 const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -468,6 +468,113 @@ describe('server routes', () => {
     expect(cssText).toContain('#screenshot');
     expect(cssText).toContain('display: contents');
     expect(cssText).toContain('min-height: 40px');
+  });
+});
+
+
+function rawRequest(
+  base: string,
+  pathname: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<{ status: number; body: string }> {
+  const url = new URL(base);
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      {
+        hostname: url.hostname,
+        port: url.port,
+        path: pathname,
+        method: options.method ?? 'GET',
+        headers: options.headers,
+      },
+      (response) => {
+        let body = '';
+        response.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+      },
+    );
+    request.on('error', reject);
+    if (options.body) request.write(options.body);
+    request.end();
+  });
+}
+
+describe('server security', () => {
+  it('binds to 127.0.0.1 by default and lets HOST override it', () => {
+    expect(resolveListenHost({})).toBe('127.0.0.1');
+    expect(resolveListenHost({ HOST: '0.0.0.0' })).toBe('0.0.0.0');
+  });
+
+  it('rejects requests with a non-local Host header', async () => {
+    const fake = makeFakeRunner();
+    const runServer = createProvenBugServer({ runner: fake.runner });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const port = (runServer.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const evil = await rawRequest(url, '/', { headers: { Host: 'evil.example' } });
+      expect(evil.status).toBe(403);
+      const localhost = await rawRequest(url, '/', { headers: { Host: `localhost:${port}` } });
+      expect(localhost.status).toBe(200);
+      const ipv6 = await rawRequest(url, '/', { headers: { Host: `[::1]:${port}` } });
+      expect(ipv6.status).toBe(200);
+
+      const custom = createProvenBugServer({ runner: fake.runner, host: 'myhost.local' });
+      await new Promise<void>((resolve) => custom.listen(0, '127.0.0.1', resolve));
+      const customPort = (custom.address() as { port: number }).port;
+      try {
+        const allowed = await rawRequest(`http://127.0.0.1:${customPort}`, '/', {
+          headers: { Host: `myhost.local:${customPort}` },
+        });
+        expect(allowed.status).toBe(200);
+        const rejected = await rawRequest(`http://127.0.0.1:${customPort}`, '/', {
+          headers: { Host: `evil.example:${customPort}` },
+        });
+        expect(rejected.status).toBe(403);
+      } finally {
+        custom.closeAllConnections?.();
+        await new Promise<void>((resolve) => custom.close(() => resolve()));
+      }
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+    }
+  });
+
+  it('requires a matching Origin header on POST routes', async () => {
+    const fake = makeFakeRunner();
+    const runServer = createProvenBugServer({ runner: fake.runner });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const port = (runServer.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}`;
+    const body = JSON.stringify({ url: 'http://127.0.0.1:4173', report: 'bug' });
+    try {
+      const badOrigin = await rawRequest(url, '/api/runs', {
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Origin: 'http://evil.example',
+          'Content-Type': 'application/json',
+        },
+        body,
+      });
+      expect(badOrigin.status).toBe(403);
+      const goodOrigin = await rawRequest(url, '/api/runs', {
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Origin: `http://127.0.0.1:${port}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      });
+      expect(goodOrigin.status).toBe(201);
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+    }
   });
 });
 

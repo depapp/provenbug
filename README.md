@@ -73,10 +73,11 @@ npm run shop
 npm run shop:fixed
 ```
 
-Start the local web UI on `http://127.0.0.1:4180`:
+Start the local web UI on `http://127.0.0.1:4180` (it binds to `127.0.0.1` by default; set `HOST=0.0.0.0` to listen on another interface):
 
 ```bash
 npm run web
+HOST=0.0.0.0 npm run web
 ```
 
 CLI examples:

@@ -36,6 +36,7 @@ export interface ServerOptions {
   ) => Promise<{ htmlUrl?: string }>;
   postAllow?: string;
   githubToken?: string;
+  host?: string;
 }
 
 interface RunState {
@@ -61,6 +62,29 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
+
+export function resolveListenHost(env: NodeJS.ProcessEnv = process.env): string {
+  const host = env.HOST?.trim();
+  return host ? host : '127.0.0.1';
+}
+
+function normalizeConfiguredHost(host: string): string {
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes(':') && !trimmed.startsWith('[')) return `[${trimmed}]`;
+  return trimmed;
+}
+
+function hostnameFromHostHeader(value: string): string | null {
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']');
+    return end > 0 ? trimmed.slice(0, end + 1) : null;
+  }
+  const colon = trimmed.indexOf(':');
+  return colon >= 0 ? trimmed.slice(0, colon) : trimmed;
+}
 
 function sendJson(response: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -117,6 +141,9 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
         onEvent: input.onEvent,
       });
     });
+  const allowedHostnames = new Set(['localhost', '127.0.0.1', '[::1]']);
+  const configuredHost = normalizeConfiguredHost(options.host ?? process.env.HOST ?? '');
+  if (configuredHost) allowedHostnames.add(configuredHost);
   const postAllow = options.postAllow ?? process.env.PROVENBUG_POST_ALLOW ?? '';
   const githubToken = options.githubToken ?? process.env.GITHUB_TOKEN;
   const issueFetcher =
@@ -402,6 +429,26 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
         const url = new URL(request.url ?? '/', 'http://localhost');
         const pathname = url.pathname;
         const method = request.method ?? 'GET';
+        const rawHost = typeof request.headers.host === 'string' ? request.headers.host : '';
+        const hostname = hostnameFromHostHeader(rawHost);
+        if (!hostname || !allowedHostnames.has(hostname)) {
+          request.resume();
+          sendJson(response, 403, { error: 'Host is not allowed' });
+          return;
+        }
+        if (method === 'POST' && request.headers.origin !== undefined) {
+          let originHost: string | null = null;
+          try {
+            originHost = new URL(String(request.headers.origin)).host.toLowerCase();
+          } catch {
+            originHost = null;
+          }
+          if (!originHost || originHost !== rawHost.trim().toLowerCase()) {
+            request.resume();
+            sendJson(response, 403, { error: 'Origin is not allowed' });
+            return;
+          }
+        }
 
         if (pathname === '/api/issue') {
           if (method !== 'GET') {
@@ -477,8 +524,10 @@ const isMain =
 if (isMain) {
   loadDotEnv();
   const port = Number(process.env.PORT) || 4180;
-  const server = createProvenBugServer();
-  server.listen(port, () => {
-    console.log(`ProvenBug web UI listening on http://127.0.0.1:${port}`);
+  const host = resolveListenHost();
+  const server = createProvenBugServer({ host });
+  const displayHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  server.listen(port, host, () => {
+    console.log(`ProvenBug web UI listening on http://${displayHost}:${port}`);
   });
 }
