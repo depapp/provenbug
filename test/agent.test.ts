@@ -520,6 +520,41 @@ describe('runAgent', () => {
     expect(repairRequest[repairRequest.length - 1]?.content).toContain('Verification failed: broken selector');
   });
 
+
+  it('allows empty strings for fill text and select value', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([
+        toolCall('fill', { ref: 'e1', text: '' }, 'a'),
+        toolCall('select', { ref: 'e2', value: '' }, 'b'),
+      ]),
+      response([
+        toolCall(
+          'conclude_reproduced',
+          {
+            steps: [1, 2],
+            expected: 'The fields are cleared',
+            actual: 'The fields keep their old values',
+            assertion: "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')",
+          },
+          'c',
+        ),
+      ]),
+    ]);
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Clearing the fields does not work',
+    });
+
+    expect(result.reproduced).toBe(true);
+    if (!result.reproduced) throw new Error('expected reproduced');
+    expect(result.selectedSteps).toEqual([1, 2]);
+    expect(calls).toEqual(['fill e1 ', 'snapshot', 'select e2 ', 'snapshot']);
+  });
+
   it('inspects an element without recording an action', async () => {
     const calls: string[] = [];
     const llm = new FakeLlm([

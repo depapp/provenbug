@@ -338,10 +338,10 @@ function parseArgs(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function requireString(args: Record<string, unknown>, key: string): string {
+function requireString(args: Record<string, unknown>, key: string, allowEmpty = false): string {
   const value = args[key];
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new Error(`Argument "${key}" must be a non-empty string`);
+  if (typeof value !== 'string' || (!allowEmpty && value.length === 0)) {
+    throw new Error(`Argument "${key}" must be ${allowEmpty ? 'a string' : 'a non-empty string'}`);
   }
   return value;
 }
@@ -527,8 +527,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         }
         case 'fill': {
           const ref = requireString(args, 'ref');
-          if (typeof args.text !== 'string') throw new Error('Argument "text" must be a string');
-          const text = args.text;
+          const text = requireString(args, 'text', true);
           await browser.fill(ref, text);
           state.actionNumber++;
           state.totalActions++;
@@ -543,7 +542,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         }
         case 'select': {
           const ref = requireString(args, 'ref');
-          const value = requireString(args, 'value');
+          const value = requireString(args, 'value', true);
           await browser.select(ref, value);
           state.actionNumber++;
           state.totalActions++;
