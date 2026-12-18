@@ -543,6 +543,92 @@ describe('server security', () => {
     }
   });
 
+
+  it('keeps only the latest screenshot and non-screenshot events after a run finishes', async () => {
+    const firstScreenshot = `data:image/png;base64,${Buffer.from('first').toString('base64')}`;
+    const secondScreenshot = `data:image/png;base64,${Buffer.from('second').toString('base64')}`;
+    let finishRun: () => void = () => {};
+    const finished = new Promise<void>((resolve) => {
+      finishRun = resolve;
+    });
+    const runner: Runner = async (input) => {
+      await input.onEvent({ type: 'start', url: input.url, report: input.report });
+      await input.onEvent({
+        type: 'step',
+        step: 1,
+        actionNumber: 1,
+        description: 'one',
+        tool: 'click',
+        args: {},
+        observation: '',
+        model: 'fake-model',
+        ms: 1,
+        screenshot: firstScreenshot,
+      });
+      await input.onEvent({ type: 'screenshot', screenshot: secondScreenshot });
+      const result = { ...makeResult(), screenshot: secondScreenshot };
+      await input.onEvent({ type: 'verdict', result });
+      finishRun();
+      return result;
+    };
+    const runServer = createProvenBugServer({ runner });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(runServer.address() as { port: number }).port}`;
+    try {
+      const created = await postRunFor(url, { url: 'http://127.0.0.1:4173', report: 'bug' });
+      const { id } = (await created.json()) as { id: string };
+      await finished;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const { events, ended } = await openSse(await fetch(`${url}/api/runs/${id}/events`)).pump();
+      expect(ended).toBe(true);
+      expect(events.map((event) => event.type)).toEqual(['start', 'step', 'verdict']);
+      expect(JSON.stringify(events)).not.toContain('data:image/png');
+      const shot = await fetch(`${url}/api/runs/${id}/screenshot.png`);
+      expect(shot.status).toBe(200);
+      expect(Buffer.from(await shot.arrayBuffer()).toString()).toBe('second');
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+    }
+  });
+
+  it('evicts finished runs beyond the most recent 20', async () => {
+    const runner: Runner = async (input) => {
+      await input.onEvent({ type: 'start', url: input.url, report: input.report });
+      const result = makeResult();
+      await input.onEvent({ type: 'verdict', result });
+      return result;
+    };
+    const runServer = createProvenBugServer({ runner });
+    await new Promise<void>((resolve) => runServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(runServer.address() as { port: number }).port}`;
+    const ids: string[] = [];
+    try {
+      for (let index = 0; index < 21; index++) {
+        const created = await postRunFor(url, {
+          url: 'http://127.0.0.1:4173',
+          report: `bug ${index}`,
+        });
+        expect(created.status).toBe(201);
+        const { id } = (await created.json()) as { id: string };
+        ids.push(id);
+        const { ended } = await openSse(await fetch(`${url}/api/runs/${id}/events`)).pump();
+        expect(ended).toBe(true);
+      }
+      const first = await fetch(`${url}/api/runs/${ids[0]}/events`);
+      expect(first.status).toBe(404);
+      const second = await fetch(`${url}/api/runs/${ids[1]}/events`);
+      expect(second.status).toBe(200);
+      await second.text();
+      const last = await fetch(`${url}/api/runs/${ids[20]}/events`);
+      expect(last.status).toBe(200);
+      await last.text();
+    } finally {
+      runServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => runServer.close(() => resolve()));
+    }
+  });
+
   it('requires a matching Origin header on POST routes', async () => {
     const fake = makeFakeRunner();
     const runServer = createProvenBugServer({ runner: fake.runner });

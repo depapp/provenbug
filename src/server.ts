@@ -62,6 +62,7 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_FINISHED_RUNS = 20;
 
 export function resolveListenHost(env: NodeJS.ProcessEnv = process.env): string {
   const host = env.HOST?.trim();
@@ -126,9 +127,31 @@ function ssePayload(event: ProgressEvent): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }
 
+function sanitizeFinishedState(state: RunState): void {
+  const events: ProgressEvent[] = [];
+  for (const event of state.events) {
+    if (event.type === 'screenshot') continue;
+    if (event.type === 'step') {
+      if (event.screenshot !== undefined) {
+        const { screenshot: _screenshot, ...rest } = event;
+        events.push(rest);
+      } else {
+        events.push(event);
+      }
+    } else if (event.type === 'verdict') {
+      events.push({ ...event, result: { ...event.result, screenshot: '' } });
+    } else {
+      events.push(event);
+    }
+  }
+  state.events = events;
+  if (state.result) state.result = { ...state.result, screenshot: '' };
+}
+
 export function createProvenBugServer(options: ServerOptions = {}): http.Server {
   const webDir = options.webDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
   const runs = new Map<string, RunState>();
+  const finishedRuns: string[] = [];
   const runner: Runner =
     options.runner ??
     ((input) => {
@@ -203,6 +226,15 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       emit({ type: 'error', message: state.error });
     } finally {
       state.done = true;
+      sanitizeFinishedState(state);
+      finishedRuns.push(state.id);
+      while (finishedRuns.length > MAX_FINISHED_RUNS) {
+        const oldId = finishedRuns.shift();
+        if (oldId) {
+          const oldState = runs.get(oldId);
+          if (oldState?.done) runs.delete(oldId);
+        }
+      }
       for (const subscriber of state.subscribers) subscriber.end();
       state.subscribers.clear();
     }
