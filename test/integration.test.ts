@@ -209,6 +209,49 @@ describe('demo shop integration', () => {
     expect(fixed.runs[0]?.kind).toBe('passed');
   });
 
+  it('applies the rewritten absolute URL assertion when replaying a spec for another origin', async () => {
+    const makeRedirectServer = (targetPath: string): http.Server =>
+      http.createServer((request, response) => {
+        if (request.url === '/start') {
+          response.writeHead(302, { Location: targetPath });
+          response.end();
+          return;
+        }
+        if (request.url === targetPath) {
+          response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          response.end('<!doctype html><title>Done</title>');
+          return;
+        }
+        response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        response.end('Not found');
+      });
+    const buggyServer = makeRedirectServer('/wrong');
+    const fixedServer = makeRedirectServer('/done');
+    await new Promise<void>((resolve) => buggyServer.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => fixedServer.listen(0, '127.0.0.1', resolve));
+    const buggyOrigin = `http://127.0.0.1:${(buggyServer.address() as { port: number }).port}`;
+    const fixedOrigin = `http://127.0.0.1:${(fixedServer.address() as { port: number }).port}`;
+    try {
+      const assertion = `await expect(page).toHaveURL('${buggyOrigin}/done')`;
+      const spec = generateSpec({ url: `${buggyOrigin}/start`, steps: [], assertion });
+      const buggyReplay = await replaySpec(spec, assertion);
+      expect(buggyReplay.ok).toBe(true);
+      expect(buggyReplay.outcome.kind).toBe('assertion');
+
+      const fixedSpec = rewriteSpecOrigin(spec, buggyOrigin, fixedOrigin);
+      const fixedReplay = await replaySpec(fixedSpec, assertion);
+      expect(fixedReplay.outcome.failed).toBe(false);
+      expect(fixedReplay.outcome.kind).toBe('passed');
+    } finally {
+      buggyServer.closeAllConnections?.();
+      fixedServer.closeAllConnections?.();
+      await Promise.all([
+        new Promise<void>((resolve) => buggyServer.close(() => resolve())),
+        new Promise<void>((resolve) => fixedServer.close(() => resolve())),
+      ]);
+    }
+  });
+
   it('classifies minimal specs on the assertion against buggy and passes them against fixed', async () => {
     const specs = [
       {

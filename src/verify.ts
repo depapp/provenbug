@@ -368,12 +368,11 @@ async function applyAction(page: Page, action: StructuredAction): Promise<void> 
 
 async function replayInProcess(
   spec: string,
-  assertion: string,
+  assertionLine: number,
   options: ReplayOptions,
   parsed: ParsedAssertion,
 ): Promise<RunOutcome> {
   const statements = extractSpecStatements(spec);
-  const assertionLine = findAssertionLine(spec, assertion);
   let browser = options.browser;
   let launched = false;
   if (!browser) {
@@ -439,13 +438,19 @@ async function replayInProcess(
   }
 }
 
+function assertionAtLine(spec: string, line: number, fallback: string): string {
+  const text = spec.split('\n')[line - 1]?.trim() ?? '';
+  if (!/^(?:await\s+)?expect\(/.test(text)) return fallback;
+  return text.replace(/;+$/, '');
+}
+
 export async function replaySpec(
   spec: string,
   assertion: string,
   options: ReplayOptions = {},
 ): Promise<ReplayResult> {
-  const parsed = parseAssertion(assertion);
   const assertionLine = findAssertionLine(spec, assertion);
+  const parsed = parseAssertion(assertionAtLine(spec, assertionLine, assertion));
   if (!parsed.ok) {
     const message = `Invalid assertion: ${parsed.error}`;
     return {
@@ -454,7 +459,7 @@ export async function replaySpec(
       error: `Replay from a clean start failed: ${message}`,
     };
   }
-  const outcome = await replayInProcess(spec, assertion, options, parsed);
+  const outcome = await replayInProcess(spec, assertionLine, options, parsed);
 
   if (
     outcome.failed &&
