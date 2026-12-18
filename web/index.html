@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ProvenBug</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">ProvenBug</span>
+      <span class="brand-sub">bug report → failing Playwright test</span>
+    </div>
+    <div class="topbar-status">
+      <div class="phase-wrap" title="Current phase">
+        <span class="phase-label">phase</span>
+        <span class="phase" id="phase" data-phase="idle">Idle</span>
+      </div>
+      <div class="timer-wrap" title="Time from submit to verdict">
+        <span class="timer-label">elapsed</span>
+        <span class="timer" id="timer">0.0</span><span class="timer-unit">s</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <form class="panel form-panel" id="run-form" novalidate>
+      <h1 class="panel-title">New run</h1>
+      <label class="field">
+        <span class="field-label">App URL</span>
+        <input id="url" name="url" type="url" placeholder="http://127.0.0.1:4173" autocomplete="off" spellcheck="false" required />
+      </label>
+      <label class="field">
+        <span class="field-label">Bug report</span>
+        <textarea id="report" name="report" rows="5" placeholder="Paste the bug report…" required></textarea>
+      </label>
+      <label class="field">
+        <span class="field-label">Fixed build URL <span class="optional">optional</span></span>
+        <input id="fixed-url" name="fixedUrl" type="url" placeholder="http://127.0.0.1:4174" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="presets">
+        <span class="field-label">Demo shop presets</span>
+        <div class="preset-buttons" id="presets"></div>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="primary" id="run-button">Run repro</button>
+        <span class="form-status" id="form-status"></span>
+      </div>
+      <p class="error" id="form-error" hidden></p>
+    </form>
+
+    <article class="panel report-panel" aria-label="Bug report">
+      <div class="issue-head">
+        <span class="issue-badge">Issue</span>
+        <span class="issue-repo">demo/shop</span>
+        <span class="issue-state" id="issue-state">open</span>
+      </div>
+      <h2 class="issue-title" id="issue-title">Bug report</h2>
+      <pre class="issue-body" id="issue-body">Pick a preset or paste a report to get started.</pre>
+    </article>
+
+    <section class="panel screenshot-panel" aria-label="Live browser screenshot">
+      <div class="panel-head">
+        <h2 class="panel-title">Live browser</h2>
+        <span class="live-dot" id="live-dot" aria-hidden="true"></span>
+      </div>
+      <div class="screenshot-frame">
+        <img id="screenshot" alt="Live browser screenshot" hidden />
+        <div class="screenshot-empty" id="screenshot-empty">
+          <span class="screenshot-placeholder-mark" aria-hidden="true"></span>
+          <span>Waiting for the first frame…</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel timeline-panel" aria-label="Step timeline">
+      <div class="panel-head">
+        <h2 class="panel-title">Timeline</h2>
+        <span class="timeline-count" id="timeline-count">0 steps</span>
+      </div>
+      <ol class="timeline" id="timeline"></ol>
+      <p class="empty-note" id="timeline-empty">Agent steps will stream here.</p>
+    </section>
+
+    <section class="panel result-panel" id="result-panel" aria-label="Result">
+      <div id="verdict-banner" class="verdict" hidden></div>
+      <div id="result-body" hidden>
+        <div class="result-grid" id="expected-actual" hidden>
+          <div class="result-cell">
+            <h3>Expected</h3>
+            <p id="expected-text"></p>
+          </div>
+          <div class="result-cell">
+            <h3>Actual</h3>
+            <p id="actual-text"></p>
+          </div>
+        </div>
+        <div id="not-reproduced" hidden>
+          <h3>What was tried</h3>
+          <ul id="tried-list"></ul>
+          <h3>Missing information</h3>
+          <p id="missing-text"></p>
+        </div>
+        <div class="spec-block" id="spec-block" hidden>
+          <div class="spec-head">
+            <h3>Generated spec</h3>
+            <button type="button" class="copy-btn" id="copy-button">Copy</button>
+          </div>
+          <pre class="code"><code id="spec-code"></code></pre>
+        </div>
+        <div class="runs-block" id="runs-block" hidden>
+          <h3 id="runs-title">Verification runs</h3>
+          <div class="chips" id="run-chips"></div>
+          <div class="chips" id="fixed-chips"></div>
+        </div>
+        <div class="stats" id="stats-row" hidden></div>
+      </div>
+      <p class="error" id="run-error" hidden></p>
+      <p class="empty-note" id="result-empty">Verdict, generated test and verification runs appear here.</p>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,342 @@
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LlmClient, loadDotEnv, type Llm } from './llm.js';
+import { runRepro, type ProgressEvent, type ReproResult } from './run.js';
+
+export interface RunnerInput {
+  url: string;
+  report: string;
+  fixedUrl?: string;
+  onEvent: (event: ProgressEvent) => void | Promise<void>;
+}
+
+export type Runner = (input: RunnerInput) => Promise<ReproResult>;
+
+export interface ServerOptions {
+  runner?: Runner;
+  createLlm?: () => Llm;
+  webDir?: string;
+}
+
+interface RunState {
+  id: string;
+  url: string;
+  report: string;
+  fixedUrl?: string;
+  events: ProgressEvent[];
+  subscribers: Set<http.ServerResponse>;
+  screenshot?: string;
+  result?: ReproResult;
+  error?: string;
+  done: boolean;
+}
+
+const STATIC_FILES: Record<string, { file: string; type: string }> = {
+  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+};
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+function sendJson(response: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+  });
+  response.end(payload);
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function readBody(request: http.IncomingMessage): Promise<string | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => resolve(tooLarge ? null : Buffer.concat(chunks).toString('utf8')));
+    request.on('error', () => resolve(null));
+  });
+}
+
+function ssePayload(event: ProgressEvent): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+export function createProvenBugServer(options: ServerOptions = {}): http.Server {
+  const webDir = options.webDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+  const runs = new Map<string, RunState>();
+  const runner: Runner =
+    options.runner ??
+    ((input) => {
+      const llm = options.createLlm ? options.createLlm() : new LlmClient();
+      return runRepro({
+        url: input.url,
+        report: input.report,
+        fixedUrl: input.fixedUrl,
+        llm,
+        onEvent: input.onEvent,
+      });
+    });
+
+  const broadcast = (state: RunState, event: ProgressEvent): void => {
+    const payload = ssePayload(event);
+    for (const subscriber of state.subscribers) {
+      try {
+        subscriber.write(payload);
+      } catch {
+        state.subscribers.delete(subscriber);
+      }
+    }
+  };
+
+  const executeRun = async (state: RunState): Promise<void> => {
+    let sawVerdict = false;
+    const emit = (event: ProgressEvent): void => {
+      state.events.push(event);
+      if (event.type === 'verdict') {
+        sawVerdict = true;
+        state.result = event.result;
+        if (event.result.screenshot) state.screenshot = event.result.screenshot;
+      } else if (event.type === 'step' && event.screenshot) {
+        state.screenshot = event.screenshot;
+      }
+      broadcast(state, event);
+    };
+    try {
+      const result = await runner({
+        url: state.url,
+        report: state.report,
+        fixedUrl: state.fixedUrl,
+        onEvent: emit,
+      });
+      if (!sawVerdict) {
+        state.result = result;
+        if (result.screenshot) state.screenshot = result.screenshot;
+        emit({ type: 'verdict', result });
+      }
+    } catch (error) {
+      state.error = error instanceof Error ? error.message : String(error);
+      emit({ type: 'error', message: state.error });
+    } finally {
+      state.done = true;
+      for (const subscriber of state.subscribers) subscriber.end();
+      state.subscribers.clear();
+    }
+  };
+
+  const handleCreate = async (request: http.IncomingMessage, response: http.ServerResponse): Promise<void> => {
+    const contentType = String(request.headers['content-type'] ?? '')
+      .split(';')[0]!
+      .trim()
+      .toLowerCase();
+    if (contentType !== 'application/json') {
+      request.resume();
+      sendJson(response, 415, { error: 'Content-Type must be application/json' });
+      return;
+    }
+    const body = await readBody(request);
+    if (body === null) {
+      sendJson(response, 413, { error: 'Request body is too large or unreadable' });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      sendJson(response, 400, { error: 'Request body must be valid JSON' });
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      sendJson(response, 400, { error: 'Request body must be a JSON object' });
+      return;
+    }
+    const record = parsed as Record<string, unknown>;
+    const url = typeof record.url === 'string' ? record.url.trim() : '';
+    const report = typeof record.report === 'string' ? record.report.trim() : '';
+    const rawFixed = record.fixedUrl;
+    if (!url || !isHttpUrl(url)) {
+      sendJson(response, 400, { error: 'Field "url" must be an http(s) URL' });
+      return;
+    }
+    if (!report) {
+      sendJson(response, 400, { error: 'Field "report" must be a non-empty string' });
+      return;
+    }
+    let fixedUrl: string | undefined;
+    if (rawFixed !== undefined && rawFixed !== null && rawFixed !== '') {
+      if (typeof rawFixed !== 'string' || !isHttpUrl(rawFixed.trim())) {
+        sendJson(response, 400, { error: 'Field "fixedUrl" must be an http(s) URL when provided' });
+        return;
+      }
+      fixedUrl = rawFixed.trim();
+    }
+
+    const id = randomUUID();
+    const state: RunState = {
+      id,
+      url,
+      report,
+      fixedUrl,
+      events: [],
+      subscribers: new Set(),
+      done: false,
+    };
+    runs.set(id, state);
+    sendJson(response, 201, { id });
+    void executeRun(state);
+  };
+
+  const handleEvents = (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    id: string,
+  ): void => {
+    const state = runs.get(id);
+    if (!state) {
+      sendJson(response, 404, { error: 'Run not found' });
+      return;
+    }
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    for (const event of state.events) {
+      response.write(ssePayload(event));
+    }
+    if (state.done) {
+      response.end();
+      return;
+    }
+    state.subscribers.add(response);
+    request.on('close', () => {
+      state.subscribers.delete(response);
+    });
+  };
+
+  const handleScreenshot = (response: http.ServerResponse, id: string): void => {
+    const state = runs.get(id);
+    if (!state) {
+      sendJson(response, 404, { error: 'Run not found' });
+      return;
+    }
+    if (!state.screenshot) {
+      sendJson(response, 404, { error: 'No screenshot yet' });
+      return;
+    }
+    const match = /^data:image\/png;base64,(.*)$/s.exec(state.screenshot);
+    if (!match?.[1]) {
+      sendJson(response, 500, { error: 'Screenshot is not a PNG data URL' });
+      return;
+    }
+    const buffer = Buffer.from(match[1], 'base64');
+    response.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Content-Length': buffer.length,
+      'Cache-Control': 'no-store',
+    });
+    response.end(buffer);
+  };
+
+  const handleStatic = async (response: http.ServerResponse, file: string, type: string): Promise<void> => {
+    try {
+      const content = await readFile(path.join(webDir, file));
+      response.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': content.length,
+        'Cache-Control': 'no-cache',
+      });
+      response.end(content);
+    } catch {
+      sendJson(response, 404, { error: 'Not found' });
+    }
+  };
+
+  return http.createServer((request, response) => {
+    void (async () => {
+      try {
+        const url = new URL(request.url ?? '/', 'http://localhost');
+        const pathname = url.pathname;
+        const method = request.method ?? 'GET';
+
+        if (pathname === '/api/runs') {
+          if (method !== 'POST') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          await handleCreate(request, response);
+          return;
+        }
+
+        const eventsMatch = /^\/api\/runs\/([^/]+)\/events$/.exec(pathname);
+        if (eventsMatch) {
+          if (method !== 'GET') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          handleEvents(request, response, decodeURIComponent(eventsMatch[1]!));
+          return;
+        }
+
+        const screenshotMatch = /^\/api\/runs\/([^/]+)\/screenshot\.png$/.exec(pathname);
+        if (screenshotMatch) {
+          if (method !== 'GET') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          handleScreenshot(response, decodeURIComponent(screenshotMatch[1]!));
+          return;
+        }
+
+        const staticEntry = STATIC_FILES[pathname];
+        if (staticEntry) {
+          if (method !== 'GET' && method !== 'HEAD') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          await handleStatic(response, staticEntry.file, staticEntry.type);
+          return;
+        }
+
+        sendJson(response, 404, { error: 'Not found' });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!response.headersSent) sendJson(response, 500, { error: message });
+        else response.end();
+      }
+    })();
+  });
+}
+
+const isMain =
+  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  loadDotEnv();
+  const port = Number(process.env.PORT) || 4180;
+  const server = createProvenBugServer();
+  server.listen(port, () => {
+    console.log(`ProvenBug web UI listening on http://127.0.0.1:${port}`);
+  });
+}

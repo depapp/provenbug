@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import type { ActionRecord } from '../src/browser.js';
+import { generateSpec, rewriteSpecOrigin } from '../src/testgen.js';
+
+describe('generateSpec', () => {
+  it('builds a standalone Playwright spec from recorded steps and assertion', () => {
+    const steps: ActionRecord[] = [
+      {
+        type: 'goto',
+        url: 'http://127.0.0.1:4173',
+        code: "await page.goto('http://127.0.0.1:4173')",
+        description: 'Navigate to http://127.0.0.1:4173',
+      },
+      {
+        type: 'click',
+        ref: 'e1',
+        code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+        description: 'Click "Add Widget to cart"',
+      },
+      {
+        type: 'fill',
+        ref: 'e2',
+        text: 'SAVE10',
+        code: "await page.getByLabel('Coupon code').fill('SAVE10')",
+        description: 'Fill "Coupon code" with "SAVE10"',
+      },
+      {
+        type: 'press',
+        key: 'Enter',
+        code: 'await page.keyboard.press(\'Enter\')',
+        description: 'Press Enter',
+      },
+    ];
+    const assertion = "await expect(page.getByTestId('cart-total')).toContainText('$0.00');";
+
+    const spec = generateSpec({ steps, assertion });
+
+    expect(spec).toContain("import { test, expect } from '@playwright/test';");
+    expect(spec).toContain("test('reproduces the reported bug', async ({ page }) => {");
+    for (const step of steps) {
+      expect(spec).toContain(`  ${step.code}`);
+    }
+    expect(spec).toContain("  await expect(page.getByTestId('cart-total')).toContainText('$0.00')");
+    expect(spec).not.toContain("'$0.00');");
+    expect(spec.trimEnd().endsWith('});')).toBe(true);
+  });
+
+  it('always emits the initial goto itself before agent actions', () => {
+    const steps: ActionRecord[] = [
+      {
+        type: 'click',
+        ref: 'e1',
+        code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+        description: 'Click "Add Widget to cart"',
+      },
+    ];
+    const spec = generateSpec({
+      url: 'http://127.0.0.1:4173',
+      steps,
+      assertion: "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')",
+    });
+    const lines = spec.split('\n');
+    expect(lines[3]).toBe("  await page.goto('http://127.0.0.1:4173')");
+    expect(lines[4]).toBe("  await page.getByRole('button', { name: 'Add Widget to cart' }).click()");
+    expect(spec.match(/page\.goto\(/g)).toHaveLength(1);
+  });
+
+  it('escapes the test title', () => {
+    const spec = generateSpec({
+      url: 'http://localhost/shop',
+      steps: [],
+      assertion: "await expect(page).toHaveURL('http://localhost/shop')",
+      title: "it's broken",
+    });
+    expect(spec).toContain("test('it\\'s broken', async ({ page }) => {");
+  });
+
+  it('rewrites the origin of URLs in a spec', () => {
+    const spec = "await page.goto('http://127.0.0.1:4173/cart?x=1')";
+    expect(rewriteSpecOrigin(spec, 'http://127.0.0.1:4173', 'http://127.0.0.1:4174')).toBe(
+      "await page.goto('http://127.0.0.1:4174/cart?x=1')",
+    );
+  });
+});
