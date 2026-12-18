@@ -1149,7 +1149,7 @@ function renderRunsTable() {
       return `<li class="run-row-item" style="animation-delay:${Math.min(index * 25, 220)}ms">
         <a class="run-row" href="#/runs/${encodeURIComponent(run.id)}" aria-label="${esc(run.title || 'Run')} — ${esc(meta.label)}">
           <span class="run-status-wrap">
-            <span class="badge"><span class="badge-dot ${meta.dot}"><span></span></span>${esc(meta.label)}</span>
+            <span class="badge"><span class="badge-dot ${meta.dot}"><span></span></span><span class="badge-label">${esc(meta.label)}</span></span>
             <span class="run-mobile-time">${esc(formatRelative(startedAt))}</span>
           </span>
           <span class="run-report">

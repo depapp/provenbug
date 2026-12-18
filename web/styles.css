@@ -1518,6 +1518,26 @@ body.sidebar-collapsed .sidebar-footer {
   min-width: 0;
 }
 
+.run-status-wrap .badge {
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 4px 10px;
+  border-radius: 14px;
+  align-items: flex-start;
+  text-align: left;
+  line-height: 1.15;
+  white-space: normal;
+}
+
+.run-status-wrap .badge-dot {
+  margin-top: 4px;
+}
+
+.run-status-wrap .badge-label {
+  min-width: 0;
+}
+
 .run-mobile-time {
   font-size: 12px;
   color: var(--muted-foreground);
