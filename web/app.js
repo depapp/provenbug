@@ -1,26 +1,52 @@
 const SHOP_URL = 'http://127.0.0.1:4173';
-const FIXED_URL = 'http://127.0.0.1:4174';
+const SHOP_FIXED = 'http://127.0.0.1:4174';
 
 const PRESETS = [
   {
+    group: 'Real issues',
+    label: 'TodoMVC jQuery #1869',
+    issue: 'tastejs/todomvc#1869',
+    url: 'http://127.0.0.1:4273',
+    fixedUrl: 'http://127.0.0.1:4274',
+  },
+  {
+    group: 'Real issues',
+    label: 'TodoMVC Vue #1736',
+    issue: 'tastejs/todomvc#1736',
+    url: 'http://127.0.0.1:4373',
+    fixedUrl: 'http://127.0.0.1:4374',
+  },
+  {
+    group: 'Demo shop',
     label: 'Remove leaves total',
     report:
       'I added a Widget to my cart and the total showed $5.00. Then I clicked Remove on the Widget line. The line disappeared, but the total still says Total: $5.00 instead of $0.00.',
+    url: SHOP_URL,
+    fixedUrl: SHOP_FIXED,
   },
   {
+    group: 'Demo shop',
     label: 'Coupon applied twice',
     report:
       'I added a Widget ($5.00) and applied coupon SAVE10. The total went to $4.50. I clicked Apply again with the same coupon and the total dropped to $4.00. The coupon should only apply once, so the total should stay $4.50.',
+    url: SHOP_URL,
+    fixedUrl: SHOP_FIXED,
   },
   {
+    group: 'Demo shop',
     label: 'Quantity 10 total',
     report:
       'I added a Widget to my cart and set the quantity to 10. The line total and cart total still show $5.00, but 10 Widgets at $5.00 each should be $50.00. Multi-digit quantities seem to be treated as text.',
+    url: SHOP_URL,
+    fixedUrl: SHOP_FIXED,
   },
   {
+    group: 'Demo shop',
     label: 'Invalid coupon (not a bug)',
     report:
       'I added a Gadget to my cart and typed NOTREAL in the coupon field, then clicked Apply. The page applied a discount and lowered the total. Invalid coupons should show an error and leave the total at $12.50.',
+    url: SHOP_URL,
+    fixedUrl: SHOP_FIXED,
   },
 ];
 
@@ -28,6 +54,8 @@ const el = (id) => document.getElementById(id);
 
 const form = el('run-form');
 const urlInput = el('url');
+const issueInput = el('issue-ref');
+const issueStatus = el('issue-status');
 const reportInput = el('report');
 const fixedUrlInput = el('fixed-url');
 const presetContainer = el('presets');
@@ -43,12 +71,24 @@ const screenshotEmpty = el('screenshot-empty');
 const timeline = el('timeline');
 const timelineCount = el('timeline-count');
 const timelineEmpty = el('timeline-empty');
-const issueTitle = el('issue-title');
-const issueBody = el('issue-body');
+const issueBadge = el('issue-badge');
+const issueRepo = el('issue-repo');
 const issueState = el('issue-state');
+const issueTitle = el('issue-title');
+const issueMeta = el('issue-meta');
+const issueAvatar = el('issue-avatar');
+const issueAuthor = el('issue-author');
+const issueCreated = el('issue-created');
+const issueLabels = el('issue-labels');
+const issueBody = el('issue-body');
 const verdictBanner = el('verdict-banner');
 const resultBody = el('result-body');
 const resultEmpty = el('result-empty');
+const resultTabs = el('result-tabs');
+const tabDetails = el('tab-details');
+const tabComment = el('tab-comment');
+const resultDetails = el('result-details');
+const resultComment = el('result-comment');
 const expectedActual = el('expected-actual');
 const expectedText = el('expected-text');
 const actualText = el('actual-text');
@@ -64,6 +104,11 @@ const runChips = el('run-chips');
 const fixedChips = el('fixed-chips');
 const statsRow = el('stats-row');
 const runError = el('run-error');
+const commentRendered = el('comment-rendered');
+const commentRaw = el('comment-raw');
+const copyCommentButton = el('copy-comment-button');
+const postCommentButton = el('post-comment-button');
+const postReason = el('post-reason');
 
 let currentId = null;
 let eventSource = null;
@@ -73,6 +118,11 @@ let finished = true;
 let sawVerify = false;
 let chipTimers = [];
 let screenshotRequest = 0;
+let currentIssue = null;
+let currentPost = null;
+let issuePreviewRef = '';
+let previewRequest = 0;
+let issueDebounce = null;
 
 /* Timer */
 
@@ -122,8 +172,40 @@ function showFormError(message) {
   formError.hidden = !message;
 }
 
-function updateReportCard(report) {
+/* Report card */
+
+function setRepoLink(text, href) {
+  issueRepo.textContent = text;
+  if (href) {
+    issueRepo.href = href;
+    issueRepo.target = '_blank';
+    issueRepo.rel = 'noreferrer';
+  } else {
+    issueRepo.removeAttribute('href');
+    issueRepo.removeAttribute('target');
+    issueRepo.removeAttribute('rel');
+  }
+}
+
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function renderPastedReport(report) {
+  currentIssue = null;
+  currentPost = null;
   const text = String(report ?? '').trim();
+  issueBadge.textContent = 'Report';
+  setRepoLink('pasted report', null);
+  issueState.textContent = 'report';
+  issueState.className = 'issue-state';
+  issueMeta.hidden = true;
+  issueLabels.hidden = true;
+  issueLabels.textContent = '';
+  issueAvatar.removeAttribute('src');
   if (!text) {
     issueTitle.textContent = 'Bug report';
     issueBody.textContent = 'Pick a preset or paste a report to get started.';
@@ -134,28 +216,186 @@ function updateReportCard(report) {
   issueBody.textContent = text;
 }
 
-const presetButtons = PRESETS.map((preset) => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'preset';
-  button.textContent = preset.label;
-  button.addEventListener('click', () => {
-    if (!finished) return;
-    urlInput.value = SHOP_URL;
-    fixedUrlInput.value = FIXED_URL;
-    reportInput.value = preset.report;
-    updateReportCard(preset.report);
+function renderIssueCard(issue, post) {
+  currentIssue = issue;
+  currentPost = post || null;
+  issueBadge.textContent = 'Issue';
+  setRepoLink(`${issue.owner}/${issue.repo}#${issue.number}`, issue.htmlUrl);
+  issueState.textContent = issue.state || 'open';
+  issueState.className = `issue-state${issue.state === 'closed' ? ' closed' : ''}`;
+  issueTitle.textContent = issue.title || `${issue.owner}/${issue.repo}#${issue.number}`;
+  issueMeta.hidden = false;
+  if (issue.authorAvatarUrl) {
+    issueAvatar.src = issue.authorAvatarUrl;
+    issueAvatar.alt = issue.authorLogin ? `${issue.authorLogin} avatar` : '';
+    issueAvatar.hidden = false;
+  } else {
+    issueAvatar.removeAttribute('src');
+    issueAvatar.hidden = true;
+  }
+  issueAuthor.textContent = issue.authorLogin ? `@${issue.authorLogin}` : '';
+  issueCreated.textContent = formatDate(issue.createdAt);
+  issueLabels.textContent = '';
+  const labels = issue.labels || [];
+  issueLabels.hidden = labels.length === 0;
+  for (const label of labels) {
+    const chip = document.createElement('span');
+    chip.className = 'issue-label';
+    chip.textContent = label;
+    issueLabels.appendChild(chip);
+  }
+  issueBody.textContent = issue.body || issue.report || '';
+}
+
+function updateReportCard(report) {
+  if (currentIssue) return;
+  renderPastedReport(report);
+}
+
+async function loadIssuePreview(ref, options = {}) {
+  const value = String(ref ?? '').trim();
+  if (!value) {
+    issueStatus.textContent = '';
+    return null;
+  }
+  const request = ++previewRequest;
+  issueStatus.textContent = 'Loading issue…';
+  if (!currentIssue || issuePreviewRef !== value) {
+    issueBadge.textContent = 'Issue';
+    setRepoLink(value, null);
+    issueTitle.textContent = 'Loading issue…';
+    issueBody.textContent = '';
+  }
+  try {
+    const response = await fetch(`/api/issue?ref=${encodeURIComponent(value)}`);
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (request !== previewRequest) return null;
+    if (!response.ok) {
+      const message = (data && data.error) || `Could not load issue (${response.status})`;
+      issueStatus.textContent = '';
+      if (!options.silent) showFormError(message);
+      issueTitle.textContent = 'Issue could not be loaded';
+      issueBody.textContent = message;
+      return null;
+    }
+    issuePreviewRef = value;
+    issueStatus.textContent = '';
     showFormError('');
-  });
-  presetContainer.appendChild(button);
-  return button;
+    renderIssueCard(data.issue, data.post);
+    return data;
+  } catch (error) {
+    if (request !== previewRequest) return null;
+    issueStatus.textContent = '';
+    if (!options.silent) showFormError(`Could not reach the server: ${error.message}`);
+    return null;
+  }
+}
+
+issueInput.addEventListener('input', () => {
+  if (issueDebounce !== null) window.clearTimeout(issueDebounce);
+  const value = issueInput.value.trim();
+  if (!value) {
+    issueStatus.textContent = '';
+    previewRequest++;
+    return;
+  }
+  issueDebounce = window.setTimeout(() => {
+    if (issueInput.value.trim() === value) loadIssuePreview(value);
+  }, 450);
 });
+
+issueInput.addEventListener('blur', () => {
+  const value = issueInput.value.trim();
+  if (value && value !== issuePreviewRef) loadIssuePreview(value);
+});
+
+reportInput.addEventListener('input', () => {
+  if (issueInput.value) {
+    issueInput.value = '';
+    issuePreviewRef = '';
+    issueStatus.textContent = '';
+    previewRequest++;
+    currentIssue = null;
+    currentPost = null;
+  }
+});
+
+/* Presets */
+
+function applyPreset(preset) {
+  if (!finished) return;
+  urlInput.value = preset.url;
+  fixedUrlInput.value = preset.fixedUrl || '';
+  showFormError('');
+  if (preset.issue) {
+    issueInput.value = preset.issue;
+    reportInput.value = '';
+    issuePreviewRef = '';
+    loadIssuePreview(preset.issue);
+  } else {
+    issueInput.value = '';
+    issuePreviewRef = '';
+    issueStatus.textContent = '';
+    previewRequest++;
+    reportInput.value = preset.report || '';
+    renderPastedReport(preset.report);
+  }
+}
+
+function renderPresets() {
+  const groups = new Map();
+  for (const preset of PRESETS) {
+    if (!groups.has(preset.group)) groups.set(preset.group, []);
+    groups.get(preset.group).push(preset);
+  }
+  for (const [group, items] of groups) {
+    const wrap = document.createElement('div');
+    wrap.className = 'preset-group';
+    const label = document.createElement('span');
+    label.className = 'preset-group-label';
+    label.textContent = group;
+    wrap.appendChild(label);
+    const buttons = document.createElement('div');
+    buttons.className = 'preset-buttons';
+    for (const preset of items) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'preset';
+      button.textContent = preset.label;
+      button.addEventListener('click', () => applyPreset(preset));
+      buttons.appendChild(button);
+    }
+    wrap.appendChild(buttons);
+    presetContainer.appendChild(wrap);
+  }
+}
+
+renderPresets();
 
 /* Run view */
 
 function clearChipTimers() {
   for (const timer of chipTimers) window.clearTimeout(timer);
   chipTimers = [];
+}
+
+function showResultPanel() {
+  resultBody.hidden = false;
+  resultEmpty.hidden = true;
+  resultTabs.hidden = false;
+}
+
+function setActiveTab(tab) {
+  const comment = tab === 'comment';
+  tabDetails.classList.toggle('is-active', !comment);
+  tabComment.classList.toggle('is-active', comment);
+  resultDetails.hidden = comment;
+  resultComment.hidden = !comment;
 }
 
 function resetRunView() {
@@ -170,6 +410,10 @@ function resetRunView() {
   verdictBanner.textContent = '';
   resultBody.hidden = true;
   resultEmpty.hidden = false;
+  resultTabs.hidden = true;
+  resultDetails.hidden = false;
+  resultComment.hidden = true;
+  setActiveTab('details');
   expectedActual.hidden = true;
   notReproduced.hidden = true;
   specBlock.hidden = true;
@@ -178,6 +422,12 @@ function resetRunView() {
   fixedChips.textContent = '';
   statsRow.hidden = true;
   statsRow.textContent = '';
+  commentRendered.textContent = '';
+  commentRaw.textContent = '';
+  postCommentButton.disabled = true;
+  postCommentButton.textContent = 'Post comment';
+  postReason.hidden = true;
+  postReason.textContent = '';
   runError.hidden = true;
   runError.textContent = '';
   sawVerify = false;
@@ -247,7 +497,7 @@ function addStep(event) {
   const parts = [];
   if (event.model) parts.push(event.model);
   if (typeof event.ms === 'number') parts.push(`${Math.round(event.ms)}ms`);
-  parts.push(`step ${event.step}`);
+  parts.push(`turn ${event.step}`);
   meta.textContent = parts.join(' · ');
   line.append(description, meta);
   main.appendChild(line);
@@ -289,17 +539,133 @@ function highlight(code) {
 
 function renderConclusion(expected, actual) {
   expectedActual.hidden = false;
-  resultBody.hidden = false;
-  resultEmpty.hidden = true;
+  showResultPanel();
   expectedText.textContent = expected || '—';
   actualText.textContent = actual || '—';
 }
 
 function renderSpec(spec) {
   specBlock.hidden = false;
-  resultBody.hidden = false;
-  resultEmpty.hidden = true;
+  showResultPanel();
   specCode.innerHTML = highlight(spec);
+}
+
+/* Markdown rendering for the issue comment */
+
+function inlineMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+function renderMarkdown(markdown) {
+  const lines = String(markdown || '').split('\n');
+  const html = [];
+  let inCode = false;
+  let codeLines = [];
+  let listType = null;
+  let paragraph = [];
+
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      html.push(`<p>${inlineMarkdown(paragraph.join(' '))}</p>`);
+      paragraph = [];
+    }
+  };
+  const closeList = () => {
+    if (listType) {
+      html.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+  const flush = () => {
+    flushParagraph();
+    closeList();
+  };
+
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (inCode) {
+      if (/^```/.test(trimmed)) {
+        html.push(`<pre class="code"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        inCode = false;
+        codeLines = [];
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+    if (/^```/.test(trimmed)) {
+      flush();
+      inCode = true;
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    if (/^###\s+/.test(line)) {
+      flush();
+      html.push(`<h4>${inlineMarkdown(line.replace(/^###\s+/, ''))}</h4>`);
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      flush();
+      html.push(`<h3>${inlineMarkdown(line.replace(/^##\s+/, ''))}</h3>`);
+      continue;
+    }
+    if (/^---+\s*$/.test(trimmed)) {
+      flush();
+      html.push('<hr />');
+      continue;
+    }
+    if (trimmed === '<details open>') {
+      flush();
+      html.push('<details open>');
+      continue;
+    }
+    if (trimmed === '</details>') {
+      flush();
+      html.push('</details>');
+      continue;
+    }
+    const summary = /^<summary>(.*)<\/summary>$/.exec(trimmed);
+    if (summary) {
+      flush();
+      html.push(`<summary>${escapeHtml(summary[1])}</summary>`);
+      continue;
+    }
+    const ordered = /^\s*\d+\.\s+(.*)$/.exec(line);
+    if (ordered) {
+      flushParagraph();
+      if (listType !== 'ol') {
+        closeList();
+        html.push('<ol>');
+        listType = 'ol';
+      }
+      html.push(`<li>${inlineMarkdown(ordered[1])}</li>`);
+      continue;
+    }
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      flushParagraph();
+      if (listType !== 'ul') {
+        closeList();
+        html.push('<ul>');
+        listType = 'ul';
+      }
+      html.push(`<li>${inlineMarkdown(bullet[1])}</li>`);
+      continue;
+    }
+    closeList();
+    paragraph.push(trimmed);
+  }
+  if (inCode) {
+    html.push(`<pre class="code"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+  }
+  flush();
+  return html.join('\n');
 }
 
 /* Verification chips */
@@ -331,8 +697,7 @@ function makeRunChip(run, index) {
 function renderVerification(attempt, result) {
   sawVerify = true;
   runsBlock.hidden = false;
-  resultBody.hidden = false;
-  resultEmpty.hidden = true;
+  showResultPanel();
   runsTitle.textContent = `Verification runs · attempt ${attempt}`;
   runChips.textContent = '';
   clearChipTimers();
@@ -348,14 +713,49 @@ function renderVerification(attempt, result) {
 
 function renderFixed(event) {
   runsBlock.hidden = false;
-  resultBody.hidden = false;
-  resultEmpty.hidden = true;
+  showResultPanel();
   fixedChips.textContent = '';
   const chip = document.createElement('span');
   chip.className = `chip ${event.passes ? 'pass' : 'fail'} chip-in`;
   const seconds = typeof event.seconds === 'number' ? ` · ${Number(event.seconds).toFixed(2)}s` : '';
   chip.textContent = `Fixed build · ${event.passes ? 'passed' : 'did not pass'}${seconds}`;
   fixedChips.appendChild(chip);
+}
+
+/* Comment tab */
+
+function updatePostButton() {
+  let reason = '';
+  if (!currentIssue) {
+    reason = 'Run an issue reference to post a comment to GitHub.';
+  } else if (currentPost && !currentPost.allowed) {
+    reason = currentPost.reason || 'Posting is disabled for this repository.';
+  } else if (!currentPost) {
+    reason = 'Posting permission is not available for this issue.';
+  }
+  if (!finished) {
+    postCommentButton.disabled = true;
+    postReason.hidden = false;
+    postReason.textContent = 'Wait for the run to finish before posting.';
+    return;
+  }
+  if (reason) {
+    postCommentButton.disabled = true;
+    postReason.hidden = false;
+    postReason.textContent = reason;
+  } else {
+    postCommentButton.disabled = false;
+    postReason.hidden = true;
+    postReason.textContent = '';
+  }
+}
+
+function renderComment(result) {
+  const comment = result.comment || '';
+  commentRendered.innerHTML = renderMarkdown(comment);
+  commentRaw.textContent = comment;
+  postCommentButton.textContent = 'Post comment';
+  updatePostButton();
 }
 
 /* Verdict */
@@ -377,9 +777,10 @@ function renderStats(stats) {
     .map((entry) => `${entry.model} ×${entry.calls}`)
     .join(', ');
   const entries = [
+    ['turns', String(stats.turns ?? stats.llmCalls ?? '—')],
+    ['actions', String(stats.actions ?? '—')],
     ['agent', `${stats.agent?.seconds ?? '—'}s`],
     ['verification', `${stats.verification?.seconds ?? '—'}s`],
-    ['steps', String(stats.steps ?? '—')],
     ['tokens', formatTokens(stats.tokens)],
     ['cost', formatCost(stats.cost)],
     ['models', models || stats.model || 'unknown'],
@@ -401,8 +802,7 @@ function renderStats(stats) {
 }
 
 function renderVerdict(result) {
-  resultBody.hidden = false;
-  resultEmpty.hidden = true;
+  showResultPanel();
   verdictBanner.hidden = false;
   if (result.verdict === 'proven') {
     verdictBanner.className = 'verdict proven';
@@ -454,9 +854,10 @@ function renderVerdict(result) {
 
   stopTimer();
   finished = true;
+  renderComment(result);
   setLocked(false);
   liveDot.classList.remove('active');
-  issueState.textContent = 'open';
+  if (!currentIssue) issueState.textContent = 'report';
   setFormStatus(
     result.verdict === 'proven'
       ? 'Proven'
@@ -492,7 +893,11 @@ function finishWithError(message) {
 function applyEvent(event) {
   switch (event.type) {
     case 'start':
-      updateReportCard(event.report);
+      if (event.issue) {
+        renderIssueCard(event.issue, event.post);
+      } else {
+        updateReportCard(event.report);
+      }
       setPhase('Reproducing', 'reproducing');
       break;
     case 'phase':
@@ -521,6 +926,10 @@ function applyEvent(event) {
       } else if (event.actionNumber && currentId) {
         showScreenshot(`/api/runs/${encodeURIComponent(currentId)}/screenshot.png?t=${Date.now()}`);
       }
+      break;
+    case 'screenshot':
+      showScreenshot(event.screenshot);
+      liveDot.classList.add('active');
       break;
     case 'spec':
       if (event.expected !== undefined || event.actual !== undefined) {
@@ -579,16 +988,31 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!finished) return;
   const url = urlInput.value.trim();
+  const issueRef = issueInput.value.trim();
   const report = reportInput.value.trim();
   const fixedUrl = fixedUrlInput.value.trim();
   showFormError('');
-  if (!url || !report) {
-    showFormError('App URL and bug report are required.');
+  if (!url) {
+    showFormError('App URL is required.');
     return;
+  }
+  if (!issueRef && !report) {
+    showFormError('Paste a bug report or enter a GitHub issue reference.');
+    return;
+  }
+  if (issueRef) {
+    const loaded =
+      currentIssue && issuePreviewRef === issueRef
+        ? { issue: currentIssue, post: currentPost }
+        : await loadIssuePreview(issueRef, { silent: true });
+    if (!loaded) {
+      if (!formError.textContent) showFormError('Could not load the issue preview.');
+      return;
+    }
   }
 
   resetRunView();
-  updateReportCard(report);
+  if (!issueRef) renderPastedReport(report);
   issueState.textContent = 'reproducing';
   finished = false;
   sawVerify = false;
@@ -597,12 +1021,15 @@ form.addEventListener('submit', async (event) => {
   setPhase('Reproducing', 'reproducing');
   startTimer();
 
+  const payload = issueRef ? { url, issue: issueRef } : { url, report };
+  if (fixedUrl) payload.fixedUrl = fixedUrl;
+
   let response;
   try {
     response = await fetch('/api/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fixedUrl ? { url, report, fixedUrl } : { url, report }),
+      body: JSON.stringify(payload),
     });
   } catch (error) {
     finishWithError(`Could not reach the server: ${error.message}`);
@@ -625,15 +1052,17 @@ form.addEventListener('submit', async (event) => {
   connectEvents(currentId);
 });
 
-/* Copy button */
+/* Tabs and copy buttons */
 
-copyButton.addEventListener('click', async () => {
-  const spec = specCode.textContent || '';
-  if (!spec) return;
+tabDetails.addEventListener('click', () => setActiveTab('details'));
+tabComment.addEventListener('click', () => setActiveTab('comment'));
+
+async function copyText(text, button) {
+  if (!text) return;
   let copied = false;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try {
-      await navigator.clipboard.writeText(spec);
+      await navigator.clipboard.writeText(text);
       copied = true;
     } catch {
       copied = false;
@@ -641,7 +1070,7 @@ copyButton.addEventListener('click', async () => {
   }
   if (!copied) {
     const area = document.createElement('textarea');
-    area.value = spec;
+    area.value = text;
     area.style.position = 'fixed';
     area.style.opacity = '0';
     document.body.appendChild(area);
@@ -653,8 +1082,52 @@ copyButton.addEventListener('click', async () => {
     }
     area.remove();
   }
-  copyButton.textContent = copied ? 'Copied' : 'Copy failed';
+  const original = button.textContent;
+  button.textContent = copied ? 'Copied' : 'Copy failed';
   window.setTimeout(() => {
-    copyButton.textContent = 'Copy';
+    button.textContent = original;
   }, 1400);
+}
+
+copyButton.addEventListener('click', () => copyText(specCode.textContent || '', copyButton));
+copyCommentButton.addEventListener('click', () => copyText(commentRaw.textContent || '', copyCommentButton));
+
+postCommentButton.addEventListener('click', async () => {
+  if (!currentId || postCommentButton.disabled) return;
+  postCommentButton.disabled = true;
+  postCommentButton.textContent = 'Posting…';
+  postReason.hidden = true;
+  postReason.textContent = '';
+  try {
+    const response = await fetch(`/api/runs/${encodeURIComponent(currentId)}/post`, { method: 'POST' });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      postCommentButton.textContent = 'Post comment';
+      postReason.hidden = false;
+      postReason.textContent = (data && data.error) || `Posting failed (${response.status})`;
+      postCommentButton.disabled = false;
+      return;
+    }
+    postCommentButton.textContent = 'Posted';
+    if (data && data.htmlUrl) {
+      postReason.hidden = false;
+      postReason.textContent = '';
+      const link = document.createElement('a');
+      link.href = data.htmlUrl;
+      link.target = '_blank';
+      link.rel = 'noreferrer';
+      link.textContent = 'View comment';
+      postReason.appendChild(link);
+    }
+  } catch (error) {
+    postCommentButton.textContent = 'Post comment';
+    postReason.hidden = false;
+    postReason.textContent = `Could not reach the server: ${error.message}`;
+    postCommentButton.disabled = false;
+  }
 });

@@ -528,9 +528,9 @@ describe('runAgent', () => {
   it('restarts action numbering after reset and rejects earlier action numbers', async () => {
     const calls: string[] = [];
     const llm = new FakeLlm([
-      response([toolCall('click', { ref: 'e1' }, 'a')]),
-      response([toolCall('reset', {}, 'b')]),
-      response([toolCall('click', { ref: 'e2' }, 'c')]),
+      response([toolCall('click', { ref: 'e1' }, 'a'), toolCall('click', { ref: 'e-missing' }, 'b')]),
+      response([toolCall('reset', {}, 'c')]),
+      response([toolCall('click', { ref: 'e2' }, 'd')]),
       response([
         toolCall(
           'conclude_reproduced',
@@ -540,7 +540,7 @@ describe('runAgent', () => {
             actual: 'Total is $5.00',
             assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
           },
-          'd',
+          'e',
         ),
       ]),
       response([
@@ -552,15 +552,23 @@ describe('runAgent', () => {
             actual: 'Total is $5.00',
             assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
           },
-          'e',
+          'f',
         ),
       ]),
     ]);
+    const browser = fakeBrowser(calls);
+    const failingBrowser: AgentBrowser = {
+      ...browser,
+      async click(ref: string) {
+        if (ref === 'e-missing') throw new Error('Unknown ref "e-missing"');
+        return browser.click(ref);
+      },
+    };
     const events: Array<{ actionNumber?: number; observation: string }> = [];
 
     const result = await runAgent({
       llm,
-      browser: fakeBrowser(calls),
+      browser: failingBrowser,
       url: 'http://127.0.0.1:4173',
       report: 'Removing the item leaves the total unchanged',
       onStep: (event) => {
@@ -572,9 +580,38 @@ describe('runAgent', () => {
     if (!result.reproduced) throw new Error('expected reproduced');
     expect(result.selectedSteps).toEqual([1]);
     expect(calls).toEqual(['click e1', 'snapshot', 'reset', 'snapshot', 'click e2', 'snapshot']);
-    expect(events.map((event) => event.actionNumber)).toEqual([1, undefined, 1, undefined, undefined]);
-    expect(events[1]?.observation).toContain('Action numbering restarted');
-    expect(events[3]?.observation).toContain('valid action numbers are 1..1');
+    expect(events.map((event) => event.actionNumber)).toEqual([1, undefined, undefined, 1, undefined, undefined]);
+    expect(events[2]?.observation).toContain('Action numbering restarted');
+    expect(events[4]?.observation).toContain('valid action numbers are 1..1');
+  });
+
+  it('refuses reset when no action has failed in reproduce', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([toolCall('click', { ref: 'e1' }, 'a')]),
+      response([toolCall('reset', {}, 'b')]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['Clicked once'],
+          missing: 'Page behaved correctly',
+        }, 'c'),
+      ]),
+    ]);
+    const events: Array<{ observation: string }> = [];
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'No reset without failure',
+      onStep: (event) => {
+        events.push({ observation: event.observation });
+      },
+    });
+
+    expect(result.reproduced).toBe(false);
+    expect(calls.filter((entry) => entry === 'reset')).toHaveLength(0);
+    expect(events[1]?.observation).toContain('Do not reset: no action has failed');
   });
 
   it('keeps only the latest snapshot in full and compresses older tool results to their diff summary', async () => {
@@ -647,5 +684,189 @@ describe('runAgent', () => {
     expect(result.reproduced).toBe(false);
     if (result.reproduced) throw new Error('expected not reproduced');
     expect(result.tried).toEqual(['Click e1']);
+  });
+
+  it('executes multiple tool calls from one assistant turn in order and records a per-turn trace', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([
+        toolCall('fill', { ref: 'e1', text: 'Task one' }, 'a'),
+        toolCall('press', { key: 'Enter' }, 'b'),
+        toolCall('click', { ref: 'e2' }, 'c'),
+      ]),
+      response([
+        toolCall(
+          'conclude_reproduced',
+          {
+            steps: [1, 2, 3],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toContainText('$0.00')",
+          },
+          'd',
+        ),
+      ]),
+    ]);
+    const events: Array<{ step: number; tool: string; actionNumber?: number }> = [];
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Batch obvious actions',
+      onStep: (event) => {
+        events.push({ step: event.step, tool: event.tool, actionNumber: event.actionNumber });
+      },
+    });
+
+    expect(result.reproduced).toBe(true);
+    expect(result.steps).toBe(2);
+    expect(result.actions).toBe(3);
+    expect(result.records).toHaveLength(2);
+    expect(calls).toEqual(['fill e1 Task one', 'snapshot', 'press Enter', 'snapshot', 'click e2', 'snapshot']);
+    expect(events).toEqual([
+      { step: 1, tool: 'fill', actionNumber: 1 },
+      { step: 1, tool: 'press', actionNumber: 2 },
+      { step: 1, tool: 'click', actionNumber: 3 },
+      { step: 2, tool: 'conclude_reproduced', actionNumber: undefined },
+    ]);
+    expect(result.trace).toHaveLength(2);
+    expect(result.trace[0]).toMatchObject({
+      turn: 1,
+      phase: 'reproduce',
+      model: 'fake-model',
+      llmMs: 2,
+      tokens: { prompt: 10, completion: 5, total: 15 },
+    });
+    expect(typeof result.trace[0]?.ms).toBe('number');
+    expect(result.trace[0]?.calls.map((call) => call.name)).toEqual(['fill', 'press', 'click']);
+    expect(result.trace[0]?.calls[0]?.args).toEqual({ ref: 'e1', text: 'Task one' });
+    expect(result.trace[0]?.calls[0]?.ok).toBe(true);
+    expect(result.trace[0]?.calls[0]?.result).toContain('Action #1');
+    expect(result.trace[1]?.calls[0]?.name).toBe('conclude_reproduced');
+    expect(result.trace[1]?.calls[0]?.result).toContain('Conclusion recorded');
+  });
+
+  it('stops at the first failing call in a turn and reports which calls ran', async () => {
+    const calls: string[] = [];
+    const base = fakeBrowser(calls);
+    const browser: AgentBrowser = {
+      ...base,
+      async click(ref: string) {
+        if (ref === 'e-missing') throw new Error('Unknown ref "e-missing"');
+        return base.click(ref);
+      },
+    };
+    const llm = new FakeLlm([
+      response([
+        toolCall('click', { ref: 'e1' }, 'a'),
+        toolCall('click', { ref: 'e-missing' }, 'b'),
+        toolCall('click', { ref: 'e2' }, 'c'),
+      ]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['Clicked once'],
+          missing: 'Could not continue',
+        }, 'd'),
+      ]),
+    ]);
+    const observations: string[] = [];
+
+    const result = await runAgent({
+      llm,
+      browser,
+      url: 'http://127.0.0.1:4173',
+      report: 'Stop on first failure',
+      onStep: (event) => {
+        observations.push(event.observation);
+      },
+    });
+
+    expect(result.reproduced).toBe(false);
+    expect(result.steps).toBe(2);
+    expect(result.actions).toBe(1);
+    expect(calls).toEqual(['click e1', 'snapshot']);
+    const secondRequest = llm.seen[1]!;
+    const toolMessages = secondRequest.filter((message) => message.role === 'tool');
+    expect(toolMessages).toHaveLength(3);
+    expect(toolMessages[1]?.content).toContain('Error: Unknown ref "e-missing"');
+    expect(toolMessages[1]?.content).toContain('Call 2 of 3 failed; 1 earlier call ran.');
+    expect(toolMessages[2]?.content).toBe(
+      'Skipped: call 3 of 3 was not executed because call 2 (click) failed.',
+    );
+    expect(observations.some((text) => text.includes('Call 2 of 3 failed'))).toBe(true);
+    expect(result.trace[0]?.calls).toHaveLength(3);
+    expect(result.trace[0]?.calls[1]).toMatchObject({ name: 'click', ok: false });
+    expect(result.trace[0]?.calls[2]).toMatchObject({ name: 'click', ok: false });
+    expect(result.trace[0]?.calls[2]?.result).toContain('Skipped');
+  });
+
+  it('counts the step budget in LLM turns rather than browser actions', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([toolCall('click', { ref: 'e1' }, 'a'), toolCall('click', { ref: 'e2' }, 'b')]),
+      response([toolCall('click', { ref: 'e3' }, 'c'), toolCall('click', { ref: 'e4' }, 'd')]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['Clicked four times'],
+          missing: 'No bug appeared',
+        }, 'e'),
+      ]),
+    ]);
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'Turn budget',
+      maxSteps: 2,
+    });
+
+    expect(result.reproduced).toBe(false);
+    expect(result.steps).toBe(2);
+    expect(result.actions).toBe(4);
+    expect(llm.seen).toHaveLength(3);
+    expect(llm.optionsSeen[2]?.toolChoice).toBe('required');
+    expect(calls.filter((entry) => entry.startsWith('click'))).toHaveLength(4);
+    expect(result.trace).toHaveLength(3);
+  });
+
+  it('rejects a second reset in the same reproduce attempt and keeps the first reset working', async () => {
+    const calls: string[] = [];
+    const base = fakeBrowser(calls);
+    const browser: AgentBrowser = {
+      ...base,
+      async click(ref: string) {
+        if (ref === 'e-missing') throw new Error('Unknown ref "e-missing"');
+        return base.click(ref);
+      },
+    };
+    const llm = new FakeLlm([
+      response([toolCall('click', { ref: 'e-missing' }, 'a')]),
+      response([toolCall('reset', {}, 'b')]),
+      response([toolCall('reset', {}, 'c')]),
+      response([
+        toolCall('conclude_not_reproduced', {
+          tried: ['Reset once'],
+          missing: 'Still correct',
+        }, 'd'),
+      ]),
+    ]);
+    const events: Array<{ observation: string }> = [];
+
+    const result = await runAgent({
+      llm,
+      browser,
+      url: 'http://127.0.0.1:4173',
+      report: 'Reset guard',
+      onStep: (event) => {
+        events.push({ observation: event.observation });
+      },
+    });
+
+    expect(result.reproduced).toBe(false);
+    expect(calls.filter((entry) => entry === 'reset')).toHaveLength(1);
+    expect(events[2]?.observation).toContain('You already used reset once');
+    expect(result.trace[2]?.calls[0]).toMatchObject({ name: 'reset', ok: false });
   });
 });

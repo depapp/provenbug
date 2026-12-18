@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright';
+import { expect as playwrightExpect } from '@playwright/test';
 import { parseAssertion } from './assertion.js';
 
 export type FailureKind = 'assertion' | 'broken' | 'earlier' | 'passed' | 'other';
@@ -246,7 +248,7 @@ async function executeSpecRuns(
   testDir: '.',
   testMatch: 'repro.spec.ts',
   timeout: 15000,
-  expect: { timeout: 2000 },
+  expect: { timeout: 1500 },
   retries: 0,
   reporter: [['json', { outputFile: 'report.json' }]],
   use: { headless: true, actionTimeout: 3000, navigationTimeout: 10000 },
@@ -278,25 +280,11 @@ export async function verifySpec(
   options: VerifyOptions = {},
 ): Promise<VerifyResult> {
   const runCount = options.runs ?? 3;
-  let runs: RunOutcome[];
+  const runs = await executeSpecRuns(spec, assertion, runCount, { ...options, onRun: undefined });
   if (options.onRun) {
-    runs = [];
-    for (let index = 0; index < runCount; index++) {
-      const single = await executeSpecRuns(spec, assertion, 1, {
-        ...options,
-        onRun: undefined,
-      });
-      const outcome = single[0] ?? {
-        failed: true,
-        kind: 'other',
-        line: null,
-        message: 'Playwright produced no result',
-      };
-      runs.push(outcome);
-      await options.onRun(outcome, index + 1, runCount);
+    for (let index = 0; index < runs.length; index++) {
+      await options.onRun(runs[index]!, index + 1, runCount);
     }
-  } else {
-    runs = await executeSpecRuns(spec, assertion, runCount, options);
   }
 
   const proven = runs.length === runCount && runs.every((run) => run.failed && run.kind === 'assertion');
@@ -322,19 +310,109 @@ function locatorCountFromMessage(message: string): number | null {
   return null;
 }
 
+interface SpecStatement {
+  code: string;
+  line: number;
+}
+
+export interface ReplayOptions extends VerifyOptions {
+  browser?: Browser;
+  onScreenshot?: (screenshot: string) => void | Promise<void>;
+}
+
+function extractSpecStatements(spec: string): SpecStatement[] {
+  const lines = spec.split('\n');
+  const testLine = lines.findIndex((line) => /^\s*test\s*\(/.test(line));
+  const start = testLine >= 0 ? testLine + 1 : 0;
+  const statements: SpecStatement[] = [];
+  for (let index = start; index < lines.length; index++) {
+    const trimmed = lines[index]!.trim();
+    if (/^\}\)\s*;?$/.test(trimmed)) break;
+    if (!trimmed || trimmed.startsWith('//')) continue;
+    if (/^(import|test)\b/.test(trimmed)) continue;
+    statements.push({ code: trimmed, line: index + 1 });
+  }
+  return statements;
+}
+
+async function replayInProcess(
+  spec: string,
+  assertion: string,
+  options: ReplayOptions,
+): Promise<RunOutcome> {
+  const statements = extractSpecStatements(spec);
+  const assertionLine = findAssertionLine(spec, assertion);
+  let browser = options.browser;
+  let launched = false;
+  if (!browser) {
+    browser = await chromium.launch({ headless: true });
+    launched = true;
+  }
+  const started = Date.now();
+  const capture = async (page: Page): Promise<void> => {
+    if (!options.onScreenshot) return;
+    try {
+      const buffer = await page.screenshot({ type: 'png' });
+      await options.onScreenshot(`data:image/png;base64,${buffer.toString('base64')}`);
+    } catch {
+      // screenshots are best effort
+    }
+  };
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.addInitScript({ content: 'globalThis.__name = (fn) => fn;' });
+    const page = await context.newPage();
+    page.setDefaultTimeout(3000);
+    page.setDefaultNavigationTimeout(10000);
+    const configuredExpect = playwrightExpect.configure({ timeout: 1500 });
+    let outcome: RunOutcome | undefined;
+    let capturedAfterStatement = false;
+    try {
+      for (const statement of statements) {
+        capturedAfterStatement = false;
+        try {
+          const run = new Function(
+            'page',
+            'expect',
+            `return (async () => { ${statement.code} })();`,
+          ) as (page: Page, expect: typeof configuredExpect) => Promise<void>;
+          await run(page, configuredExpect);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          outcome = classifyRunResult(
+            {
+              status: 'failed',
+              errors: [{ message, location: { line: statement.line } }],
+            },
+            'repro.spec.ts',
+            assertionLine,
+          );
+          break;
+        }
+        await capture(page);
+        capturedAfterStatement = true;
+      }
+    } finally {
+      if (!capturedAfterStatement) await capture(page);
+      await context.close();
+    }
+    const durationMs = Date.now() - started;
+    if (!outcome) {
+      return { failed: false, kind: 'passed', line: null, message: '', durationMs };
+    }
+    return { ...outcome, durationMs };
+  } finally {
+    if (launched) await browser.close();
+  }
+}
+
 export async function replaySpec(
   spec: string,
   assertion: string,
-  options: VerifyOptions = {},
+  options: ReplayOptions = {},
 ): Promise<ReplayResult> {
   const parsed = parseAssertion(assertion);
-  const runs = await executeSpecRuns(spec, assertion, 1, { ...options, onRun: undefined });
-  const outcome: RunOutcome = runs[0] ?? {
-    failed: true,
-    kind: 'other',
-    line: null,
-    message: 'Playwright produced no result',
-  };
+  const outcome = await replayInProcess(spec, assertion, options);
   const assertionLine = findAssertionLine(spec, assertion);
 
   if (

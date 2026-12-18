@@ -1,8 +1,9 @@
-import { runAgent, type AgentResult, type AgentState, type RepairInfo } from './agent.js';
+import { runAgent, type AgentResult, type AgentState, type RepairInfo, type TraceTurn } from './agent.js';
 import { BrowserSession, type ActionRecord } from './browser.js';
+import type { IssueDetails, PostingPermission } from './github.js';
 import type { Llm, LlmCallRecord } from './llm.js';
 import { generateSpec, rewriteSpecOrigin } from './testgen.js';
-import { replaySpec, verifySpec, type VerifyResult } from './verify.js';
+import { verifySpec, type VerifyResult } from './verify.js';
 
 export type Verdict = 'proven' | 'not_reproduced' | 'unproven';
 
@@ -15,7 +16,8 @@ export type Phase =
   | 'unverified';
 
 export interface PhaseStats {
-  steps: number;
+  turns: number;
+  actions: number;
   seconds: number;
 }
 
@@ -25,10 +27,11 @@ export interface ModelUsage {
 }
 
 export interface Stats {
-  steps: number;
+  turns: number;
+  actions: number;
   seconds: number;
   agent: PhaseStats;
-  verification: PhaseStats;
+  verification: { runs: number; seconds: number };
   promptTokens: number;
   completionTokens: number;
   tokens: number;
@@ -51,14 +54,16 @@ export interface ReproResult {
   expected: string;
   actual: string;
   stats: Stats;
+  trace: TraceTurn[];
   tried?: string[];
   missing?: string;
   verification?: VerifyResult;
   fixedBuild?: FixedBuildResult;
+  comment?: string;
 }
 
 export type ProgressEvent =
-  | { type: 'start'; url: string; report: string }
+  | { type: 'start'; url: string; report: string; issue?: IssueDetails; post?: PostingPermission }
   | { type: 'phase'; phase: Phase; run?: number; total?: number }
   | {
       type: 'step';
@@ -76,6 +81,7 @@ export type ProgressEvent =
     }
   | { type: 'spec'; spec: string; expected?: string; actual?: string }
   | { type: 'verify'; attempt: number; result: VerifyResult }
+  | { type: 'screenshot'; screenshot: string }
   | { type: 'fixed'; passes: boolean; seconds: number }
   | { type: 'error'; message: string }
   | { type: 'verdict'; result: ReproResult };
@@ -94,9 +100,9 @@ function roundSeconds(ms: number): number {
 
 function buildStats(
   records: LlmCallRecord[],
-  agentSteps: number,
+  agentActions: number,
   agentMs: number,
-  verificationSteps: number,
+  verificationRuns: number,
   verificationMs: number,
   startedAt: number,
 ): Stats {
@@ -108,11 +114,13 @@ function buildStats(
     modelCounts.set(name, (modelCounts.get(name) ?? 0) + 1);
   }
   const models = [...modelCounts.entries()].map(([model, calls]) => ({ model, calls }));
+  const turns = records.length;
   return {
-    steps: agentSteps + verificationSteps,
+    turns,
+    actions: agentActions,
     seconds: roundSeconds(Date.now() - startedAt),
-    agent: { steps: agentSteps, seconds: roundSeconds(agentMs) },
-    verification: { steps: verificationSteps, seconds: roundSeconds(verificationMs) },
+    agent: { turns, actions: agentActions, seconds: roundSeconds(agentMs) },
+    verification: { runs: verificationRuns, seconds: roundSeconds(verificationMs) },
     promptTokens,
     completionTokens,
     tokens: promptTokens + completionTokens,
@@ -127,10 +135,11 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
   const { url, report, llm, fixedUrl, onEvent } = options;
   const startedAt = Date.now();
   let records: LlmCallRecord[] = [];
-  let agentSteps = 0;
+  let agentActions = 0;
   let agentMs = 0;
-  let verificationSteps = 0;
+  let verificationRuns = 0;
   let verificationMs = 0;
+  let trace: TraceTurn[] = [];
   let lastScreenshot = '';
 
   const emit = async (event: ProgressEvent): Promise<void> => {
@@ -149,20 +158,19 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
     }
   };
 
-  const checkFixedBuild = async (spec: string, assertion: string): Promise<FixedBuildResult | undefined> => {
+  const checkFixedBuild = async (
+    spec: string,
+    assertion: string,
+  ): Promise<{ result: FixedBuildResult; seconds: number } | undefined> => {
     if (!fixedUrl) return undefined;
     const fixedStarted = Date.now();
-    try {
-      const rewritten = rewriteSpecOrigin(spec, url, fixedUrl);
-      const fixedVerification = await verifySpec(rewritten, assertion, { runs: 1 });
-      verificationSteps += fixedVerification.runs.length;
-      const outcome = fixedVerification.runs[0];
-      const passes = Boolean(outcome && outcome.kind === 'passed');
-      await emit({ type: 'fixed', passes, seconds: roundSeconds(Date.now() - fixedStarted) });
-      return { url: fixedUrl, passes };
-    } finally {
-      verificationMs += Date.now() - fixedStarted;
-    }
+    const rewritten = rewriteSpecOrigin(spec, url, fixedUrl);
+    const replay = await browser.replay(rewritten, assertion);
+    verificationRuns += 1;
+    return {
+      result: { url: fixedUrl, passes: replay.outcome.kind === 'passed' && !replay.outcome.failed },
+      seconds: roundSeconds(Date.now() - fixedStarted),
+    };
   };
 
   try {
@@ -214,7 +222,8 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
       agentMs += Date.now() - agentStarted;
       agentState = agent.state;
       records = agent.records;
-      agentSteps = agent.steps;
+      agentActions = agent.actions;
+      trace = agent.trace;
       const allSteps = [...browser.steps];
 
       if (!agent.reproduced) {
@@ -226,7 +235,8 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
           screenshot: lastScreenshot,
           expected: '',
           actual: '',
-          stats: buildStats(records, agentSteps, agentMs, verificationSteps, verificationMs, startedAt),
+          stats: buildStats(records, agentActions, agentMs, verificationRuns, verificationMs, startedAt),
+          trace,
           tried: agent.tried,
           missing: agent.missing,
         };
@@ -244,9 +254,15 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
 
       const verificationStarted = Date.now();
       let verification: VerifyResult;
+      let fixedCheck: { result: FixedBuildResult; seconds: number } | undefined;
       try {
-        const replay = await replaySpec(spec, agent.assertion);
-        verificationSteps += 1;
+        const replay = await browser.replay(spec, agent.assertion, {
+          onScreenshot: async (screenshot) => {
+            lastScreenshot = screenshot;
+            await emit({ type: 'screenshot', screenshot });
+          },
+        });
+        verificationRuns += 1;
         if (!replay.ok) {
           verification = {
             proven: false,
@@ -255,21 +271,28 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
           };
         } else {
           await emit({ type: 'phase', phase: 'verifying', run: 1, total: 3 });
-          verification = await verifySpec(spec, agent.assertion, {
+          const verifyPromise = verifySpec(spec, agent.assertion, {
             onRun: async (_outcome, runNumber, total) => {
               await emit({ type: 'phase', phase: 'verifying', run: runNumber, total });
             },
           });
-          verificationSteps += verification.runs.length;
+          const fixedPromise = checkFixedBuild(spec, agent.assertion);
+          const [verified, fixed] = await Promise.all([verifyPromise, fixedPromise]);
+          verification = verified;
+          verificationRuns += verification.runs.length;
+          fixedCheck = fixed;
         }
         await emit({ type: 'verify', attempt: attemptNumber, result: verification });
       } finally {
         verificationMs += Date.now() - verificationStarted;
-        await captureScreenshot();
       }
 
-      if (verification.proven) {
-        const fixedBuild = await checkFixedBuild(spec, agent.assertion);
+      const fixedFailed = Boolean(verification.proven && fixedCheck && !fixedCheck.result.passes);
+      if (verification.proven && !fixedFailed) {
+        const fixedBuild = fixedCheck?.result;
+        if (fixedCheck) {
+          await emit({ type: 'fixed', passes: fixedCheck.result.passes, seconds: fixedCheck.seconds });
+        }
         const result: ReproResult = {
           verdict: 'proven',
           steps,
@@ -277,7 +300,8 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
           screenshot: lastScreenshot,
           expected: agent.expected,
           actual: agent.actual,
-          stats: buildStats(records, agentSteps, agentMs, verificationSteps, verificationMs, startedAt),
+          stats: buildStats(records, agentActions, agentMs, verificationRuns, verificationMs, startedAt),
+          trace,
           verification,
           fixedBuild,
         };
@@ -290,7 +314,9 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
         repairInfo = {
           assertion: agent.assertion,
           spec,
-          error: verification.error ?? 'Verification failed',
+          error: fixedFailed
+            ? 'The generated test failed on the buggy build but also failed on the fixed build, so it does not prove the bug. Select the steps that actually reach the buggy state and assert the behaviour that changes on the fix.'
+            : (verification.error ?? 'Verification failed'),
         };
         continue;
       }
@@ -302,8 +328,10 @@ export async function runRepro(options: RunOptions): Promise<ReproResult> {
         screenshot: lastScreenshot,
         expected: agent.expected,
         actual: agent.actual,
-        stats: buildStats(records, agentSteps, agentMs, verificationSteps, verificationMs, startedAt),
+        stats: buildStats(records, agentActions, agentMs, verificationRuns, verificationMs, startedAt),
+        trace,
         verification,
+        fixedBuild: fixedCheck?.result,
       };
       await emit({ type: 'phase', phase: 'unverified' });
       await emit({ type: 'verdict', result });

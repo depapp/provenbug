@@ -3,6 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatComment } from './comment.js';
+import {
+  GitHubRateLimitError,
+  checkPostPermission,
+  fetchGitHubIssue,
+  parseIssueRef,
+  postGitHubComment,
+  type IssueDetails,
+  type PostingPermission,
+} from './github.js';
 import { LlmClient, loadDotEnv, type Llm } from './llm.js';
 import { runRepro, type ProgressEvent, type ReproResult } from './run.js';
 
@@ -19,6 +29,13 @@ export interface ServerOptions {
   runner?: Runner;
   createLlm?: () => Llm;
   webDir?: string;
+  issueFetcher?: (ref: string) => Promise<IssueDetails>;
+  commentPoster?: (
+    issue: { owner: string; repo: string; number: number },
+    body: string,
+  ) => Promise<{ htmlUrl?: string }>;
+  postAllow?: string;
+  githubToken?: string;
 }
 
 interface RunState {
@@ -26,6 +43,8 @@ interface RunState {
   url: string;
   report: string;
   fixedUrl?: string;
+  issue?: IssueDetails;
+  post?: PostingPermission;
   events: ProgressEvent[];
   subscribers: Set<http.ServerResponse>;
   screenshot?: string;
@@ -98,6 +117,16 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
         onEvent: input.onEvent,
       });
     });
+  const postAllow = options.postAllow ?? process.env.PROVENBUG_POST_ALLOW ?? '';
+  const githubToken = options.githubToken ?? process.env.GITHUB_TOKEN;
+  const issueFetcher =
+    options.issueFetcher ?? ((ref: string) => fetchGitHubIssue(ref, { token: githubToken }));
+  const commentPoster =
+    options.commentPoster ??
+    ((issue: { owner: string; repo: string; number: number }, body: string) =>
+      postGitHubComment(issue, body, { token: githubToken }));
+  const permissionFor = (issue: { owner: string; repo: string }): PostingPermission =>
+    checkPostPermission(issue, { allowList: postAllow, token: githubToken });
 
   const broadcast = (state: RunState, event: ProgressEvent): void => {
     const payload = ssePayload(event);
@@ -113,12 +142,19 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
   const executeRun = async (state: RunState): Promise<void> => {
     let sawVerdict = false;
     const emit = (event: ProgressEvent): void => {
+      if (event.type === 'start' && state.issue) {
+        event.issue = state.issue;
+        event.post = state.post;
+      }
+      if (event.type === 'verdict' && !event.result.comment) {
+        event.result.comment = formatComment(event.result);
+      }
       state.events.push(event);
       if (event.type === 'verdict') {
         sawVerdict = true;
         state.result = event.result;
         if (event.result.screenshot) state.screenshot = event.result.screenshot;
-      } else if (event.type === 'step' && event.screenshot) {
+      } else if ((event.type === 'step' || event.type === 'screenshot') && event.screenshot) {
         state.screenshot = event.screenshot;
       }
       broadcast(state, event);
@@ -142,6 +178,65 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       state.done = true;
       for (const subscriber of state.subscribers) subscriber.end();
       state.subscribers.clear();
+    }
+  };
+
+  const handleIssue = async (request: http.IncomingMessage, response: http.ServerResponse, ref: string): Promise<void> => {
+    if (!ref.trim()) {
+      sendJson(response, 400, { error: 'Query parameter "ref" is required' });
+      return;
+    }
+    const parsedRef = parseIssueRef(ref);
+    if (!parsedRef) {
+      sendJson(response, 400, { error: 'Issue reference must look like owner/repo#123 or a github.com issue URL' });
+      return;
+    }
+    try {
+      const issue = await issueFetcher(parsedRef.canonical);
+      sendJson(response, 200, { ...issue, issue, post: permissionFor(issue) });
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError) {
+        sendJson(response, 429, { error: error.message });
+      } else {
+        sendJson(response, 502, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  };
+
+  const handlePost = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    id: string,
+  ): Promise<void> => {
+    request.resume();
+    const state = runs.get(id);
+    if (!state) {
+      sendJson(response, 404, { error: 'Run not found' });
+      return;
+    }
+    if (!state.result) {
+      sendJson(response, 409, { error: 'Run is not finished yet' });
+      return;
+    }
+    if (!state.issue) {
+      sendJson(response, 400, { error: 'This run is not linked to a GitHub issue' });
+      return;
+    }
+    const permission = permissionFor(state.issue);
+    if (!permission.allowed) {
+      sendJson(response, 403, { error: permission.reason ?? 'Posting is disabled for this repository' });
+      return;
+    }
+    const comment = state.result.comment ?? formatComment(state.result);
+    try {
+      const posted = await commentPoster(state.issue, comment);
+      sendJson(response, 200, { htmlUrl: posted.htmlUrl, comment });
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError) {
+        sendJson(response, 429, { error: error.message });
+      } else {
+        sendJson(response, 502, { error: error instanceof Error ? error.message : String(error) });
+      }
     }
   };
 
@@ -173,14 +268,11 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
     }
     const record = parsed as Record<string, unknown>;
     const url = typeof record.url === 'string' ? record.url.trim() : '';
-    const report = typeof record.report === 'string' ? record.report.trim() : '';
+    const rawIssue = record.issue;
+    let report = typeof record.report === 'string' ? record.report.trim() : '';
     const rawFixed = record.fixedUrl;
     if (!url || !isHttpUrl(url)) {
       sendJson(response, 400, { error: 'Field "url" must be an http(s) URL' });
-      return;
-    }
-    if (!report) {
-      sendJson(response, 400, { error: 'Field "report" must be a non-empty string' });
       return;
     }
     let fixedUrl: string | undefined;
@@ -192,12 +284,43 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
       fixedUrl = rawFixed.trim();
     }
 
+    let issue: IssueDetails | undefined;
+    if (rawIssue !== undefined && rawIssue !== null && rawIssue !== '') {
+      if (typeof rawIssue !== 'string') {
+        sendJson(response, 400, { error: 'Field "issue" must be an issue reference string' });
+        return;
+      }
+      const parsedRef = parseIssueRef(rawIssue);
+      if (!parsedRef) {
+        sendJson(response, 400, {
+          error: 'Field "issue" must look like owner/repo#123 or a github.com issue URL',
+        });
+        return;
+      }
+      try {
+        issue = await issueFetcher(parsedRef.canonical);
+      } catch (error) {
+        if (error instanceof GitHubRateLimitError) {
+          sendJson(response, 429, { error: error.message });
+        } else {
+          sendJson(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
+      report = issue.report;
+    } else if (!report) {
+      sendJson(response, 400, { error: 'Provide either "report" text or an "issue" reference' });
+      return;
+    }
+
     const id = randomUUID();
     const state: RunState = {
       id,
       url,
       report,
       fixedUrl,
+      issue,
+      post: issue ? permissionFor(issue) : undefined,
       events: [],
       subscribers: new Set(),
       done: false,
@@ -280,12 +403,31 @@ export function createProvenBugServer(options: ServerOptions = {}): http.Server 
         const pathname = url.pathname;
         const method = request.method ?? 'GET';
 
+        if (pathname === '/api/issue') {
+          if (method !== 'GET') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          await handleIssue(request, response, url.searchParams.get('ref') ?? '');
+          return;
+        }
+
         if (pathname === '/api/runs') {
           if (method !== 'POST') {
             sendJson(response, 405, { error: 'Method not allowed' });
             return;
           }
           await handleCreate(request, response);
+          return;
+        }
+
+        const postMatch = /^\/api\/runs\/([^/]+)\/post$/.exec(pathname);
+        if (postMatch) {
+          if (method !== 'POST') {
+            sendJson(response, 405, { error: 'Method not allowed' });
+            return;
+          }
+          await handlePost(request, response, decodeURIComponent(postMatch[1]!));
           return;
         }
 

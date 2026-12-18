@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionRecord } from '../src/browser.js';
+import { GitHubRateLimitError, type IssueDetails } from '../src/github.js';
 import type { ProgressEvent, ReproResult } from '../src/run.js';
 import type { RunOutcome, VerifyResult } from '../src/verify.js';
 import { createProvenBugServer, type Runner, type RunnerInput } from '../src/server.js';
@@ -46,10 +47,11 @@ function makeResult(): ReproResult {
     expected: 'Total drops back to $0.00',
     actual: 'Total stays $5.00',
     stats: {
-      steps: 9,
+      turns: 5,
+      actions: 2,
       seconds: 12.5,
-      agent: { steps: 5, seconds: 6.5 },
-      verification: { steps: 4, seconds: 6.0 },
+      agent: { turns: 5, actions: 2, seconds: 6.5 },
+      verification: { runs: 4, seconds: 6.0 },
       promptTokens: 1000,
       completionTokens: 200,
       tokens: 1200,
@@ -58,6 +60,7 @@ function makeResult(): ReproResult {
       models: [{ model: 'fake-model', calls: 5 }],
       llmCalls: 5,
     },
+    trace: [],
     verification: {
       proven: true,
       runs: [
@@ -431,6 +434,9 @@ describe('server routes', () => {
     expect(html).toContain('id="timer"');
     expect(html).toContain('id="phase"');
     expect(html).toContain('id="presets"');
+    expect(html).toContain('id="issue-ref"');
+    expect(html).toContain('id="result-comment"');
+    expect(html).toContain('id="post-comment-button"');
     expect(html).toContain('screenshot-placeholder-mark');
 
     const css = await fetch(`${baseUrl}/styles.css`);
@@ -447,6 +453,16 @@ describe('server routes', () => {
     expect(jsText).toContain("badge.textContent = 'Repair'");
     expect(jsText).toContain('probe.onerror');
     expect(jsText).toContain('renderConclusion');
+    expect(jsText).toContain('Real issues');
+    expect(jsText).toContain('Demo shop');
+    expect(jsText).toContain('/api/issue?ref=');
+    expect(jsText).toContain('/post');
+    expect(jsText).toContain('renderMarkdown');
+    expect(jsText).toContain("case 'screenshot'");
+    const cssText = await (await fetch(`${baseUrl}/styles.css`)).text();
+    expect(cssText).toContain('[hidden]');
+    expect(cssText).toContain('display: none !important');
+    expect(cssText).toContain('#screenshot');
   });
 });
 
@@ -457,3 +473,163 @@ function postRunFor(base: string, body: unknown, contentType = 'application/json
     body: JSON.stringify(body),
   });
 }
+
+const ISSUE: IssueDetails = {
+  owner: 'tastejs',
+  repo: 'todomvc',
+  number: 1869,
+  ref: 'tastejs/todomvc#1869',
+  title: 'jQuery: filter resets',
+  body: 'Clear completed resets the filter.',
+  report: 'jQuery: filter resets\n\nClear completed resets the filter.',
+  authorLogin: 'ugitch',
+  authorAvatarUrl: 'https://avatars.githubusercontent.com/u/1640838?v=4',
+  createdAt: '2018-03-27T10:49:54Z',
+  labels: ['bug'],
+  state: 'closed',
+  htmlUrl: 'https://github.com/tastejs/todomvc/issues/1869',
+};
+
+describe('GitHub issue flow', () => {
+  it('previews an issue with posting permission from GET /api/issue', async () => {
+    const issueServer = createProvenBugServer({
+      issueFetcher: async (ref) => {
+        expect(ref).toBe('tastejs/todomvc#1869');
+        return ISSUE;
+      },
+      postAllow: 'tastejs/todomvc',
+      githubToken: 'secret',
+    });
+    await new Promise<void>((resolve) => issueServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(issueServer.address() as { port: number }).port}`;
+    try {
+      const response = await fetch(
+        `${url}/api/issue?ref=${encodeURIComponent('https://github.com/tastejs/todomvc/issues/1869')}`,
+      );
+      expect(response.status).toBe(200);
+      const data = (await response.json()) as { issue: IssueDetails; post: { allowed: boolean } };
+      expect(data.issue).toEqual(ISSUE);
+      expect(data.post).toEqual({ allowed: true });
+
+      const denied = await fetch(`${url}/api/issue?ref=tastejs/todomvc%231869`);
+      const deniedData = (await denied.json()) as { post: { allowed: boolean; reason: string } };
+      expect(deniedData.post.allowed).toBe(true);
+
+      const invalid = await fetch(`${url}/api/issue?ref=not-an-issue`);
+      expect(invalid.status).toBe(400);
+      const missing = await fetch(`${url}/api/issue`);
+      expect(missing.status).toBe(400);
+    } finally {
+      issueServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => issueServer.close(() => resolve()));
+    }
+  });
+
+  it('shows a clear rate limit error from GET /api/issue', async () => {
+    const issueServer = createProvenBugServer({
+      issueFetcher: async () => {
+        throw new GitHubRateLimitError('GitHub API rate limit exceeded. set GITHUB_TOKEN to raise the limit.');
+      },
+    });
+    await new Promise<void>((resolve) => issueServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(issueServer.address() as { port: number }).port}`;
+    try {
+      const response = await fetch(`${url}/api/issue?ref=tastejs/todomvc%231`);
+      expect(response.status).toBe(429);
+      const data = (await response.json()) as { error: string };
+      expect(data.error).toContain('rate limit');
+      expect(data.error).toContain('GITHUB_TOKEN');
+    } finally {
+      issueServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => issueServer.close(() => resolve()));
+    }
+  });
+
+  it('runs from an issue reference, attaches the issue to the start event, and includes the comment markdown', async () => {
+    const fake = makeFakeRunner();
+    const issueServer = createProvenBugServer({
+      runner: fake.runner,
+      issueFetcher: async () => ISSUE,
+      postAllow: '',
+      githubToken: 'secret',
+    });
+    await new Promise<void>((resolve) => issueServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(issueServer.address() as { port: number }).port}`;
+    try {
+      const created = await postRunFor(url, {
+        url: 'http://127.0.0.1:4273',
+        issue: 'tastejs/todomvc#1869',
+      });
+      expect(created.status).toBe(201);
+      const { id } = (await created.json()) as { id: string };
+      await fake.completion;
+      expect(fake.inputs[0]?.report).toBe(ISSUE.report);
+      const { events } = await openSse(await fetch(`${url}/api/runs/${id}/events`)).pump();
+      const start = events[0] as Extract<ProgressEvent, { type: 'start' }>;
+      expect(start.issue).toEqual(ISSUE);
+      expect(start.post).toMatchObject({ allowed: false });
+      expect(start.post?.reason).toContain('PROVENBUG_POST_ALLOW');
+      const verdict = events.find((event) => event.type === 'verdict') as
+        | Extract<ProgressEvent, { type: 'verdict' }>
+        | undefined;
+      expect(verdict?.result.comment).toContain('### ProvenBug: reproduced');
+      expect(verdict?.result.comment).toContain('npx playwright test repro.spec.ts');
+
+      const refused = await fetch(`${url}/api/runs/${id}/post`, { method: 'POST' });
+      expect(refused.status).toBe(403);
+      const refusedBody = (await refused.json()) as { error: string };
+      expect(refusedBody.error).toContain('PROVENBUG_POST_ALLOW');
+
+      const badIssue = await postRunFor(url, { url: 'http://127.0.0.1:4273', issue: 'bad' });
+      expect(badIssue.status).toBe(400);
+    } finally {
+      issueServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => issueServer.close(() => resolve()));
+    }
+  });
+
+  it('posts the exact comment markdown when the repo is allow-listed', async () => {
+    const fake = makeFakeRunner();
+    const posted: Array<{ issue: { owner: string; repo: string; number: number }; body: string }> = [];
+    const issueServer = createProvenBugServer({
+      runner: fake.runner,
+      issueFetcher: async () => ISSUE,
+      postAllow: 'tastejs/todomvc',
+      githubToken: 'secret',
+      commentPoster: async (issue, body) => {
+        posted.push({ issue, body });
+        return { htmlUrl: 'https://github.com/tastejs/todomvc/issues/1869#issuecomment-1' };
+      },
+    });
+    await new Promise<void>((resolve) => issueServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(issueServer.address() as { port: number }).port}`;
+    try {
+      const created = await postRunFor(url, {
+        url: 'http://127.0.0.1:4273',
+        issue: 'tastejs/todomvc#1869',
+      });
+      const { id } = (await created.json()) as { id: string };
+      await fake.completion;
+      const { events } = await openSse(await fetch(`${url}/api/runs/${id}/events`)).pump();
+      const verdict = events.find((event) => event.type === 'verdict') as
+        | Extract<ProgressEvent, { type: 'verdict' }>
+        | undefined;
+      const response = await fetch(`${url}/api/runs/${id}/post`, { method: 'POST' });
+      expect(response.status).toBe(200);
+      const data = (await response.json()) as { htmlUrl: string; comment: string };
+      expect(data.htmlUrl).toBe('https://github.com/tastejs/todomvc/issues/1869#issuecomment-1');
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.issue).toMatchObject({ owner: 'tastejs', repo: 'todomvc', number: 1869 });
+      expect(posted[0]?.body).toBe(verdict?.result.comment);
+      expect(posted[0]?.body).toContain('Reproduced by ProvenBug in');
+
+      const plain = await postRunFor(url, { url: 'http://127.0.0.1:4173', report: 'bug' });
+      const plainId = ((await plain.json()) as { id: string }).id;
+      const noIssue = await fetch(`${url}/api/runs/${plainId}/post`, { method: 'POST' });
+      expect(noIssue.status).toBe(400);
+    } finally {
+      issueServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => issueServer.close(() => resolve()));
+    }
+  });
+});

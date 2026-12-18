@@ -27,12 +27,33 @@ export interface AgentStepEvent {
   repair?: boolean;
 }
 
+export interface TraceCall {
+  name: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  result: string;
+}
+
+export interface TraceTurn {
+  turn: number;
+  phase: 'reproduce' | 'repair';
+  model: string;
+  ms: number;
+  llmMs: number;
+  tokens: { prompt: number; completion: number; total: number };
+  calls: TraceCall[];
+}
+
 export interface AgentState {
   messages: ChatMessage[];
   records: LlmCallRecord[];
   steps: number;
   actionNumber: number;
+  totalActions: number;
+  resets: number;
+  failedCalls: number;
   attempted: string[];
+  trace: TraceTurn[];
 }
 
 export interface RepairInfo {
@@ -62,6 +83,8 @@ export type AgentResult =
       selectedSteps: number[];
       records: LlmCallRecord[];
       steps: number;
+      actions: number;
+      trace: TraceTurn[];
       state: AgentState;
     }
   | {
@@ -70,6 +93,8 @@ export type AgentResult =
       missing: string;
       records: LlmCallRecord[];
       steps: number;
+      actions: number;
+      trace: TraceTurn[];
       state: AgentState;
     };
 
@@ -166,7 +191,7 @@ const TOOLS: ToolDef[] = [
     function: {
       name: 'reset',
       description:
-        'Start a fresh browser context (clean cookies and localStorage) at the start URL. Action numbering restarts at #1 and earlier actions can no longer be selected in conclude_reproduced. Use reset before a second attempt instead of piling state up.',
+        'Start a fresh browser context (clean cookies and localStorage) at the start URL. Action numbering restarts at #1 and earlier actions can no longer be selected in conclude_reproduced. Use it at most once, only when state is polluted or an action failed, not to double-check correct behaviour.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -225,18 +250,40 @@ const TOOLS: ToolDef[] = [
 ];
 
 function systemPrompt(url: string, maxSteps: number): string {
-  return `You are ProvenBug, a browser agent that reproduces bug reports by driving a real Chromium page and producing a Playwright test that fails while the bug exists.
+  return `You are ProvenBug. You reproduce a bug report in a real Chromium page and finish with one Playwright assertion that fails while the bug exists.
 
-Target URL: ${url}
+Target URL: ${url} (already open; the initial navigation is not an action)
 
-Workflow:
-1. The harness has already opened the Target URL in the browser; the initial navigation is not an action. Inspect the page with snapshot or read. Every snapshot starts with the current URL (including hash) and title, then a short diff summary, then numbered elements with stable refs. Element lines show states (checked, selected, disabled, expanded, pressed, aria-current, focused), short meaningful classes and link hrefs. Changed text is marked "(text changed)". Use inspect(ref) only when the snapshot does not show what you need (outerHTML, attributes or computed styles).
-2. Use click, fill, select, press and read to reproduce the reported bug. Each action result starts with its recorded Action # number, a diff summary and a fresh snapshot; do not call snapshot again immediately after an action. Only use goto when you need to reload or navigate within the same origin; goto accepts only http(s) URLs on the same origin as the Target URL. press targets the focused element when there is one.
-3. Follow the report faithfully and check the observable state (URL, selected states, classes, text, visibility). If an action hides or removes the element you need to observe, arrange the setup so that element stays visible in the buggy state (for example leave another item in the list). If you have already observed the bug with minimal recorded steps, conclude immediately instead of resetting. If your first attempt fails or the page state gets polluted, call reset() to get a fresh browser context at the Target URL before a second attempt instead of piling state up. Action numbering restarts after reset and earlier actions can no longer be selected. If you see the correct behaviour and have tried at most two reasonable variations, call conclude_not_reproduced with the distinct things you tried and what information is missing. Do not keep exploring once you have confirmed the behaviour is correct.
-4. If the bug occurs, call conclude_reproduced. Pass steps as the ordered list of recorded Action # numbers to keep: only the minimal actions that reach the buggy state, never exploratory actions such as changing a value and changing it back. expected describes the correct behaviour, actual describes what happened. assertion must be ONE awaited web-first Playwright line:
-await expect(page.getByTestId('cart-total')).toContainText('$0.00')
-Allowed matchers: toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, toHaveClass, toHaveAttribute, toHaveCSS, toBeFocused, toBeEmpty, their not.<matcher> forms, and toHaveURL on page only (await expect(page).toHaveURL(...)). Locate the element by something that stays the same (a test id, label or unique role/name) and assert the thing that should change; the locator must resolve to exactly one element in the buggy state, so avoid loose locators like page.getByText('$0.00') that can match several elements. Do not use expect(await locator.textContent()) or unawaited expect(...). Do not include a semicolon, markdown fences, or explanation in assertion.
-5. Only conclude reproduced after observing the buggy result. Before concluding, check that the selected steps alone from a clean start leave the asserted locator present and visible in the buggy state; include any setup needed for that. You have at most ${maxSteps} steps; when few steps remain you must conclude.`;
+## Goal
+Follow the report and reach the buggy state. Then call conclude_reproduced with the minimal recorded action numbers and an assertion of the EXPECTED behaviour. If the page behaves correctly, stop early and call conclude_not_reproduced.
+
+## What you see
+- snapshot and read return the current URL, title, a diff of what changed, and numbered elements with stable refs and states (checked, selected, disabled, expanded, pressed, aria-current, focused, classes, href, value).
+- Every action result includes its Action # and a fresh snapshot. Do not call snapshot immediately after an action, and never call snapshot twice in a row.
+- The snapshot already shows classes, hrefs, states and changed text; do not use inspect/read to confirm what is already there. inspect(ref) is only for outerHTML, other attributes or computed styles.
+
+## How to work
+- One assistant message may contain several tool calls. They run in order and stop at the first error. Batch obvious sequences in ONE turn: adding three todos is fill, press Enter, fill, press Enter, fill, press Enter in a single message; filling a coupon and submitting is fill + click/press in one message.
+- Follow the report faithfully. Only call reset() once if an action failed (or during repair); do not reset to try a variation or to double-check, because the harness replays your selected steps itself. Action numbering restarts after reset.
+- goto only accepts http(s) URLs on the target origin.
+
+## When to stop
+- As soon as the snapshot diff shows the buggy state with minimal steps, call conclude_reproduced immediately. Do not inspect, read or snapshot again to confirm it, and never reset after you have already observed the bug.
+- Before concluding, make sure the asserted locator exists in the buggy state after your selected steps. If an action hides or removes it (for example clearing the last todo hides the filter links), add setup such as leaving another item in the list so it stays visible. The harness replays your selected steps from a clean start itself, so you do not need to reset to verify them.
+- If you follow the report and see correct behaviour, call conclude_not_reproduced on your next turn. Do not reset to double-check correct behaviour. At most two reasonable variations total, then conclude with what you tried and what information is missing.
+
+## The assertion
+Write ONE awaited web-first Playwright line asserting what SHOULD happen, so it fails while the bug exists. Locate the element by something stable (test id, label, unique role/name); the locator must resolve to exactly one element in the buggy state. Do not use getByText with literal expected text for text assertions, extractors such as textContent(), semicolons, fences or explanations.
+Examples by case:
+- Text: await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')
+- Value: await expect(page.getByLabel('Quantity for Widget')).toHaveValue('10')
+- State: await expect(page.getByRole('link', { name: 'Active' })).toHaveClass(/selected/)
+- Checkbox: await expect(page.getByRole('listitem').filter({ hasText: 'todo2' }).getByRole('checkbox')).not.toBeChecked()
+- Status text: await expect(page.getByRole('status')).toContainText('Invalid coupon code')
+- Count: await expect(page.getByRole('listitem')).toHaveCount(0)
+- URL: await expect(page).toHaveURL(/#\\/active$/)
+Allowed matchers: toHaveText, toContainText, toHaveValue, toBeVisible, toBeHidden, toHaveCount, toBeChecked, toBeEnabled, toBeDisabled, toHaveClass, toHaveAttribute, toHaveCSS, toBeFocused, toBeEmpty, their not.<matcher> forms, and toHaveURL on page only.
+You have at most ${maxSteps} turns; when three or fewer remain you must conclude.`;
 }
 
 function repairPrompt(repair: RepairInfo): string {
@@ -250,7 +297,7 @@ ${repair.spec}
 Verification error:
 ${repair.error}
 
-Repair the reproduction so the generated test replays from a clean start and fails only on the final assertion line. If the page state is polluted or you need to rebuild the reproduction, call reset() first to get a fresh browser context at the Target URL; action numbering restarts after reset and earlier actions can no longer be selected. Then rebuild the minimal reproduction and call conclude_reproduced with only the minimal recorded action numbers in steps and a valid awaited web-first assertion (or conclude_not_reproduced if it is not actually reproducible).`;
+Repair the reproduction so the generated test replays from a clean start and fails only on the final assertion line, and make sure the assertion locator exists in the buggy state after the selected steps (keep an item visible if clearing would hide the element). If the page state is polluted or you need to rebuild, call reset() once; action numbering restarts. Then rebuild the minimal reproduction and call conclude_reproduced with only the minimal recorded action numbers and a valid awaited web-first assertion (or conclude_not_reproduced if it is not reproducible).`;
 }
 
 function userPrompt(report: string, repair?: RepairInfo): string {
@@ -377,7 +424,14 @@ interface ProcessedCall {
   observation: string;
   description: string;
   actionNumber?: number;
+  failed: boolean;
   final?: AgentResult;
+}
+
+function summarizeResult(content: string, max = 240): string {
+  const compact = content.replace(/\s+/g, ' ').trim();
+  if (compact.length <= max) return compact;
+  return `${compact.slice(0, max - 1)}…`;
 }
 
 
@@ -390,7 +444,11 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     records: [],
     steps: 0,
     actionNumber: 0,
+    totalActions: 0,
+    resets: 0,
+    failedCalls: 0,
     attempted: [],
+    trace: [],
   };
   const { messages, records, attempted } = state;
   if (!options.state) {
@@ -408,6 +466,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
       missing,
       records,
       steps: state.steps,
+      actions: state.totalActions,
+      trace: state.trace,
       state,
     };
   };
@@ -422,6 +482,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         args: {},
         observation: `Error: ${error instanceof Error ? error.message : String(error)}`,
         description: `Call ${tool}`,
+        failed: true,
       };
     }
 
@@ -435,6 +496,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           const target = validateGotoUrl(requireString(args, 'url'), url);
           await browser.goto(target);
           state.actionNumber++;
+          state.totalActions++;
           stepActionNumber = state.actionNumber;
           description = browser.lastAction?.()?.description ?? `Navigate to ${target}`;
           attempted.push(description);
@@ -452,6 +514,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           const ref = requireString(args, 'ref');
           await browser.click(ref);
           state.actionNumber++;
+          state.totalActions++;
           stepActionNumber = state.actionNumber;
           description = browser.lastAction?.()?.description ?? `Click ${ref}`;
           attempted.push(description);
@@ -467,6 +530,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           const text = args.text;
           await browser.fill(ref, text);
           state.actionNumber++;
+          state.totalActions++;
           stepActionNumber = state.actionNumber;
           description = browser.lastAction?.()?.description ?? `Fill ${ref} with "${text}"`;
           attempted.push(description);
@@ -481,6 +545,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           const value = requireString(args, 'value');
           await browser.select(ref, value);
           state.actionNumber++;
+          state.totalActions++;
           stepActionNumber = state.actionNumber;
           description = browser.lastAction?.()?.description ?? `Select ${value} in ${ref}`;
           attempted.push(description);
@@ -494,6 +559,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           const key = requireString(args, 'key');
           await browser.press(key);
           state.actionNumber++;
+          state.totalActions++;
           stepActionNumber = state.actionNumber;
           description = browser.lastAction?.()?.description ?? `Press ${key}`;
           attempted.push(description);
@@ -510,12 +576,23 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           break;
         }
         case 'reset': {
+          if (phase === 'reproduce' && state.failedCalls === 0) {
+            throw new Error(
+              'Do not reset: no action has failed. Continue in the current session; if the page behaves correctly, call conclude_not_reproduced now.',
+            );
+          }
+          if (phase === 'reproduce' && state.resets >= 1) {
+            throw new Error(
+              'You already used reset once. Do not reset again; call conclude_not_reproduced with what you tried, or conclude_reproduced if you observed the bug.',
+            );
+          }
           await browser.reset();
+          state.resets++;
           state.actionNumber = 0;
           description = 'Reset to a fresh browser context at the start URL';
           attempted.push(description);
           observation = formatActionObservation(
-            `Reset: fresh browser context at ${url}. Action numbering restarted; earlier actions can no longer be selected.`,
+            `Reset: fresh browser context at ${url}. Action numbering restarted; earlier actions can no longer be selected. Try at most one alternative flow, then conclude.`,
             await browser.snapshot(),
           );
           break;
@@ -542,6 +619,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
             selectedSteps,
             records,
             steps: state.steps,
+            actions: state.totalActions,
+            trace: state.trace,
             state,
           };
           break;
@@ -563,6 +642,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
             missing,
             records,
             steps: state.steps,
+            actions: state.totalActions,
+            trace: state.trace,
             state,
           };
           break;
@@ -570,13 +651,14 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
         default:
           throw new Error(`Unknown tool "${tool}"`);
       }
-      return { args, observation, description, actionNumber: stepActionNumber, final };
+      return { args, observation, description, actionNumber: stepActionNumber, failed: false, final };
     } catch (error) {
       return {
         args,
         observation: `Error: ${error instanceof Error ? error.message : String(error)}`,
         description,
         actionNumber: stepActionNumber,
+        failed: true,
       };
     }
   };
@@ -584,10 +666,18 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   const concludeToolNames = new Set(['conclude_reproduced', 'conclude_not_reproduced']);
   const concludeTools = TOOLS.filter((tool) => concludeToolNames.has(tool.function.name));
 
+  const budgetNote = (remaining: number): string =>
+    remaining > 0
+      ? `Step budget: ${remaining} step${remaining === 1 ? '' : 's'} left. You must call conclude_reproduced or conclude_not_reproduced now.`
+      : 'Step budget exhausted. You must call conclude_reproduced or conclude_not_reproduced now.';
+
   while (state.steps < maxSteps) {
     compressOldSnapshots(messages);
+    const turn = state.steps + 1;
+    const turnStarted = Date.now();
     const { message, record } = await llm.chat(messages, TOOLS);
     records.push(record);
+    state.steps = turn;
     const toolCalls = message.tool_calls ?? [];
     messages.push({
       role: 'assistant',
@@ -595,33 +685,73 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
     });
 
+    const traceCalls: TraceCall[] = [];
+    const finishTurn = (): void => {
+      state.trace.push({
+        turn,
+        phase,
+        model: record.model,
+        ms: Date.now() - turnStarted,
+        llmMs: record.latencyMs,
+        tokens: {
+          prompt: record.promptTokens,
+          completion: record.completionTokens,
+          total: record.totalTokens,
+        },
+        calls: traceCalls,
+      });
+    };
+
     if (toolCalls.length === 0) {
+      finishTurn();
       return fallback('The model returned no tool calls.');
     }
 
-    for (const call of toolCalls) {
-      if (state.steps >= maxSteps) {
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          content: 'Error: step budget exhausted; this action was not executed. You must conclude now.',
+    let failedCall: { name: string; index: number } | undefined;
+    for (let index = 0; index < toolCalls.length; index++) {
+      const call = toolCalls[index]!;
+      if (failedCall) {
+        const skipped = `Skipped: call ${index + 1} of ${toolCalls.length} was not executed because call ${failedCall.index + 1} (${failedCall.name}) failed.`;
+        messages.push({ role: 'tool', tool_call_id: call.id, content: skipped });
+        traceCalls.push({
+          name: call.function.name,
+          args: (() => {
+            try {
+              return parseArgs(call.function.arguments);
+            } catch {
+              return {};
+            }
+          })(),
+          ok: false,
+          result: skipped,
         });
         continue;
       }
-      state.steps++;
+
       const processed = await processCall(call, record);
       let observation = processed.observation;
-      if (!processed.final) {
-        const remaining = maxSteps - state.steps;
-        if (remaining <= 3) {
-          const budget =
-            remaining > 0
-              ? `Step budget: ${remaining} step${remaining === 1 ? '' : 's'} left. You must call conclude_reproduced or conclude_not_reproduced now.`
-              : 'Step budget exhausted. You must call conclude_reproduced or conclude_not_reproduced now.';
-          observation = `${observation}\n\n${budget}`;
+      if (processed.failed) {
+        state.failedCalls++;
+        failedCall = { name: call.function.name, index };
+        const ran = index === 0 ? 'no earlier calls ran' : `${index} earlier call${index === 1 ? '' : 's'} ran`;
+        observation = `${observation}\nCall ${index + 1} of ${toolCalls.length} failed; ${ran}.`;
+      } else if (!processed.final) {
+        if (processed.actionNumber !== undefined) {
+          observation = `${observation}\nIf the diff above already shows the reported bug, call conclude_reproduced now with the minimal Action #s.`;
         }
+        if (state.steps >= 8) {
+          observation = `${observation}\nYou have used ${state.steps} turns. If the buggy behaviour is visible, conclude_reproduced now with the minimal Action #s; do not keep exploring.`;
+        }
+        const remaining = maxSteps - state.steps;
+        if (remaining <= 3) observation = `${observation}\n\n${budgetNote(remaining)}`;
       }
       messages.push({ role: 'tool', tool_call_id: call.id, content: observation });
+      traceCalls.push({
+        name: call.function.name,
+        args: processed.args,
+        ok: !processed.failed,
+        result: summarizeResult(observation),
+      });
       if (onStep) {
         await onStep({
           step: state.steps,
@@ -636,12 +766,18 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
           repair: phase === 'repair',
         });
       }
-      if (processed.final) return processed.final;
+      if (processed.final) {
+        finishTurn();
+        return processed.final;
+      }
     }
+    finishTurn();
   }
 
   let forcedMessage: AssistantMessage;
   let forcedRecord: LlmCallRecord;
+  const forcedTurn = state.steps + 1;
+  const forcedStarted = Date.now();
   try {
     compressOldSnapshots(messages);
     const forced = await llm.chat(messages, concludeTools, { toolChoice: 'required' });
@@ -659,19 +795,76 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
 
   messages.push(forcedMessage);
   const forcedCalls = forcedMessage.tool_calls ?? [];
-  for (const call of forcedCalls) {
-    if (!concludeToolNames.has(call.function.name)) {
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id,
-        content: 'Error: only conclude_reproduced or conclude_not_reproduced are allowed now.',
+  const forcedTrace: TraceCall[] = [];
+  let forcedFailed = false;
+  for (let index = 0; index < forcedCalls.length; index++) {
+    const call = forcedCalls[index]!;
+    if (forcedFailed) {
+      const skipped = `Skipped: call ${index + 1} of ${forcedCalls.length} was not executed because an earlier call failed.`;
+      messages.push({ role: 'tool', tool_call_id: call.id, content: skipped });
+      forcedTrace.push({
+        name: call.function.name,
+        args: (() => {
+          try {
+            return parseArgs(call.function.arguments);
+          } catch {
+            return {};
+          }
+        })(),
+        ok: false,
+        result: skipped,
       });
+      continue;
+    }
+    if (!concludeToolNames.has(call.function.name)) {
+      const message = 'Error: only conclude_reproduced or conclude_not_reproduced are allowed now.';
+      messages.push({ role: 'tool', tool_call_id: call.id, content: message });
+      forcedTrace.push({ name: call.function.name, args: {}, ok: false, result: message });
+      forcedFailed = true;
       continue;
     }
     const processed = await processCall(call, forcedRecord);
     messages.push({ role: 'tool', tool_call_id: call.id, content: processed.observation });
-    if (processed.final) return processed.final;
+    forcedTrace.push({
+      name: call.function.name,
+      args: processed.args,
+      ok: !processed.failed,
+      result: summarizeResult(processed.observation),
+    });
+    if (processed.failed) {
+      state.failedCalls++;
+      forcedFailed = true;
+    }
+    if (processed.final) {
+      state.trace.push({
+        turn: forcedTurn,
+        phase,
+        model: forcedRecord.model,
+        ms: Date.now() - forcedStarted,
+        llmMs: forcedRecord.latencyMs,
+        tokens: {
+          prompt: forcedRecord.promptTokens,
+          completion: forcedRecord.completionTokens,
+          total: forcedRecord.totalTokens,
+        },
+        calls: forcedTrace,
+      });
+      return processed.final;
+    }
   }
+  state.trace.push({
+    turn: forcedTurn,
+    phase,
+    model: forcedRecord.model,
+    ms: Date.now() - forcedStarted,
+    llmMs: forcedRecord.latencyMs,
+    tokens: {
+      prompt: forcedRecord.promptTokens,
+      completion: forcedRecord.completionTokens,
+      total: forcedRecord.totalTokens,
+    },
+    calls: forcedTrace,
+  });
 
   return fallback(`The agent used all ${maxSteps} steps without concluding.`);
 }

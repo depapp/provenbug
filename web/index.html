@@ -32,16 +32,21 @@
         <input id="url" name="url" type="url" placeholder="http://127.0.0.1:4173" autocomplete="off" spellcheck="false" required />
       </label>
       <label class="field">
+        <span class="field-label">GitHub issue <span class="optional">optional</span></span>
+        <input id="issue-ref" name="issue" type="text" placeholder="owner/repo#123 or https://github.com/owner/repo/issues/123" autocomplete="off" spellcheck="false" />
+        <span class="issue-load-status" id="issue-status"></span>
+      </label>
+      <label class="field">
         <span class="field-label">Bug report</span>
-        <textarea id="report" name="report" rows="5" placeholder="Paste the bug report…" required></textarea>
+        <textarea id="report" name="report" rows="5" placeholder="Paste the bug report, or enter an issue reference above…"></textarea>
       </label>
       <label class="field">
         <span class="field-label">Fixed build URL <span class="optional">optional</span></span>
         <input id="fixed-url" name="fixedUrl" type="url" placeholder="http://127.0.0.1:4174" autocomplete="off" spellcheck="false" />
       </label>
       <div class="presets">
-        <span class="field-label">Demo shop presets</span>
-        <div class="preset-buttons" id="presets"></div>
+        <span class="field-label">Presets</span>
+        <div class="preset-groups" id="presets"></div>
       </div>
       <div class="form-actions">
         <button type="submit" class="primary" id="run-button">Run repro</button>
@@ -52,11 +57,18 @@
 
     <article class="panel report-panel" aria-label="Bug report">
       <div class="issue-head">
-        <span class="issue-badge">Issue</span>
-        <span class="issue-repo">demo/shop</span>
-        <span class="issue-state" id="issue-state">open</span>
+        <span class="issue-badge" id="issue-badge">Report</span>
+        <a class="issue-repo" id="issue-repo">pasted report</a>
+        <span class="issue-state" id="issue-state">report</span>
       </div>
       <h2 class="issue-title" id="issue-title">Bug report</h2>
+      <div class="issue-meta" id="issue-meta" hidden>
+        <img class="issue-avatar" id="issue-avatar" alt="" width="24" height="24" />
+        <span class="issue-author" id="issue-author"></span>
+        <span class="issue-dot">·</span>
+        <span class="issue-created" id="issue-created"></span>
+      </div>
+      <div class="issue-labels" id="issue-labels" hidden></div>
       <pre class="issue-body" id="issue-body">Pick a preset or paste a report to get started.</pre>
     </article>
 
@@ -86,35 +98,56 @@
     <section class="panel result-panel" id="result-panel" aria-label="Result">
       <div id="verdict-banner" class="verdict" hidden></div>
       <div id="result-body" hidden>
-        <div class="result-grid" id="expected-actual" hidden>
-          <div class="result-cell">
-            <h3>Expected</h3>
-            <p id="expected-text"></p>
+        <div class="result-tabs" id="result-tabs" hidden>
+          <button type="button" class="tab is-active" id="tab-details" data-tab="details">Details</button>
+          <button type="button" class="tab" id="tab-comment" data-tab="comment">Comment for the issue</button>
+        </div>
+        <div id="result-details">
+          <div class="result-grid" id="expected-actual" hidden>
+            <div class="result-cell">
+              <h3>Expected</h3>
+              <p id="expected-text"></p>
+            </div>
+            <div class="result-cell">
+              <h3>Actual</h3>
+              <p id="actual-text"></p>
+            </div>
           </div>
-          <div class="result-cell">
-            <h3>Actual</h3>
-            <p id="actual-text"></p>
+          <div id="not-reproduced" hidden>
+            <h3>What was tried</h3>
+            <ul id="tried-list"></ul>
+            <h3>Missing information</h3>
+            <p id="missing-text"></p>
           </div>
-        </div>
-        <div id="not-reproduced" hidden>
-          <h3>What was tried</h3>
-          <ul id="tried-list"></ul>
-          <h3>Missing information</h3>
-          <p id="missing-text"></p>
-        </div>
-        <div class="spec-block" id="spec-block" hidden>
-          <div class="spec-head">
-            <h3>Generated spec</h3>
-            <button type="button" class="copy-btn" id="copy-button">Copy</button>
+          <div class="spec-block" id="spec-block" hidden>
+            <div class="spec-head">
+              <h3>Generated spec</h3>
+              <button type="button" class="copy-btn" id="copy-button">Copy</button>
+            </div>
+            <pre class="code"><code id="spec-code"></code></pre>
           </div>
-          <pre class="code"><code id="spec-code"></code></pre>
+          <div class="runs-block" id="runs-block" hidden>
+            <h3 id="runs-title">Verification runs</h3>
+            <div class="chips" id="run-chips"></div>
+            <div class="chips" id="fixed-chips"></div>
+          </div>
+          <div class="stats" id="stats-row" hidden></div>
         </div>
-        <div class="runs-block" id="runs-block" hidden>
-          <h3 id="runs-title">Verification runs</h3>
-          <div class="chips" id="run-chips"></div>
-          <div class="chips" id="fixed-chips"></div>
+        <div id="result-comment" hidden>
+          <div class="comment-head">
+            <h3>Comment for the issue</h3>
+            <div class="comment-actions">
+              <button type="button" class="copy-btn" id="copy-comment-button">Copy</button>
+              <button type="button" class="copy-btn post-btn" id="post-comment-button">Post comment</button>
+            </div>
+          </div>
+          <p class="post-reason" id="post-reason" hidden></p>
+          <div class="comment-rendered markdown" id="comment-rendered"></div>
+          <details class="comment-raw">
+            <summary>Markdown</summary>
+            <pre class="code"><code id="comment-raw"></code></pre>
+          </details>
         </div>
-        <div class="stats" id="stats-row" hidden></div>
       </div>
       <p class="error" id="run-error" hidden></p>
       <p class="empty-note" id="result-empty">Verdict, generated test and verification runs appear here.</p>

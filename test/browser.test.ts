@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { BrowserSession } from '../src/browser.js';
 
 function refFor(snapshot: string, text: string): string {
-  const line = snapshot.split('\n').find((entry) => entry.includes(text));
-  if (!line) throw new Error(`No snapshot line containing ${text}:\n${snapshot}`);
-  const match = line.match(/\[(e\d+)\]/);
+  const lines = snapshot.split('\n');
+  const line = lines.find((entry) => entry.startsWith('[') && entry.includes(text));
+  if (!line) throw new Error(`No snapshot element line containing ${text}:\n${snapshot}`);
+  const match = line.match(/^\[(e\d+)\]/);
   if (!match?.[1]) throw new Error(`No ref on line: ${line}`);
   return match[1];
 }
@@ -46,6 +47,7 @@ describe('BrowserSession snapshot refs', () => {
       const secondRef = refFor(after, 'button "Second"');
 
       expect(await session.read()).toContain('clicked');
+      expect(after).toMatch(/added .*button "Second"/);
       expect(refFor(after, 'button "Press me"')).toBe(pressRef);
       expect(secondRef).not.toBe(pressRef);
       expect(session.steps[1]?.code).toBe("await page.getByRole('button', { name: 'Press me' }).click()");

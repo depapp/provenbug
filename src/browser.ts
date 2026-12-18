@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
+import { replaySpec, type ReplayOptions, type ReplayResult } from './verify.js';
 
 export type ActionRecord =
   | { type: 'goto'; url: string; code: string; description: string }
@@ -150,7 +151,12 @@ function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Loca
 }
 
 function formatMetaBrief(meta: ElementMeta): string {
-  return `[${meta.ref}] ${meta.role}`;
+  const detail = meta.name
+    ? ` ${formatValue(truncate(meta.name, 60))}`
+    : meta.scope
+      ? ` in=${formatValue(truncate(meta.scope.text, 60))}`
+      : '';
+  return `[${meta.ref}] ${meta.role}${detail}`;
 }
 
 function formatValue(value: string): string {
@@ -762,6 +768,10 @@ export class BrowserSession {
   async screenshot(): Promise<string> {
     const buffer = await this.page.screenshot({ type: 'png' });
     return `data:image/png;base64,${buffer.toString('base64')}`;
+  }
+
+  async replay(spec: string, assertion: string, options: Omit<ReplayOptions, 'browser'> = {}): Promise<ReplayResult> {
+    return replaySpec(spec, assertion, { ...options, browser: this.browser });
   }
 
   async close(): Promise<void> {

@@ -1,5 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { formatComment } from './comment.js';
+import { checkPostPermission, fetchGitHubIssue, parseIssueRef, postGitHubComment } from './github.js';
 import { LlmClient, loadDotEnv } from './llm.js';
 import { runRepro, type ReproResult } from './run.js';
 
@@ -12,10 +14,8 @@ interface CliArgs {
   fixedUrl?: string;
 }
 
-const ISSUE_PATTERN = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
-
 function usage(): string {
-  return 'Usage: provenbug repro --url <url> (--report <text> | --issue <owner/repo#n>) [--post] [--out dir] [--fixed-url <url>]';
+  return 'Usage: provenbug repro --url <url> (--report <text> | --issue <owner/repo#n | github.com issue URL>) [--post] [--out dir] [--fixed-url <url>]';
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -71,41 +71,10 @@ function parseArgs(argv: string[]): CliArgs {
     throw new Error(`Provide exactly one of --report or --issue\n${usage()}`);
   }
   if (post && !issue) throw new Error(`--post requires --issue\n${usage()}`);
-  if (issue && !ISSUE_PATTERN.test(issue)) {
-    throw new Error(`--issue must look like owner/repo#123\n${usage()}`);
+  if (issue && !parseIssueRef(issue)) {
+    throw new Error(`--issue must look like owner/repo#123 or a github.com issue URL\n${usage()}`);
   }
   return { url, report, issue, post, out, fixedUrl };
-}
-
-function githubHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'provenbug',
-  };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-  return headers;
-}
-
-function parseIssueRef(issue: string): { owner: string; repo: string; number: string } {
-  const match = issue.match(ISSUE_PATTERN);
-  if (!match) throw new Error(`Invalid issue reference: ${issue}`);
-  return { owner: match[1]!, repo: match[2]!, number: match[3]! };
-}
-
-async function fetchIssue(issue: string): Promise<string> {
-  const { owner, repo, number } = parseIssueRef(issue);
-  const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues/${number}`, {
-    headers: githubHeaders(),
-  });
-  if (!response.ok) {
-    throw new Error(`GitHub API error (${response.status}): ${await response.text()}`);
-  }
-  const data = (await response.json()) as { title?: string; body?: string | null };
-  const report = [data.title, data.body].filter((part): part is string => Boolean(part && part.trim())).join('\n\n');
-  if (!report) throw new Error(`Issue ${issue} has no title or body to use as a bug report`);
-  return report;
 }
 
 function formatStats(result: ReproResult): string {
@@ -115,7 +84,7 @@ function formatStats(result: ReproResult): string {
     ? stats.models.map((entry) => `${entry.model} (${entry.calls} call${entry.calls === 1 ? '' : 's'})`).join(', ')
     : 'unknown';
   return [
-    `- Steps: ${stats.agent.steps} agent, ${stats.verification.steps} verification`,
+    `- Turns: ${stats.turns} (${stats.actions} browser actions)`,
     `- Seconds: ${stats.agent.seconds} agent, ${stats.verification.seconds} verification`,
     `- Tokens: ${stats.tokens} (${stats.promptTokens} prompt, ${stats.completionTokens} completion)`,
     `- Cost: ${cost}`,
@@ -123,63 +92,13 @@ function formatStats(result: ReproResult): string {
   ].join('\n');
 }
 
-function formatComment(result: ReproResult): string {
-  if (result.verdict === 'not_reproduced') {
-    const tried = result.tried?.length ? result.tried.map((entry) => `- ${entry}`).join('\n') : '- Explored the page and attempted the reported flow';
-    return `## ProvenBug: not reproduced
-
-I could not reproduce this bug from the report.
-
-### What I tried
-${tried}
-
-### Missing information
-${result.missing ?? 'The report did not provide enough detail to reproduce the issue.'}`;
-  }
-
-  const heading = result.verdict === 'proven' ? 'proven' : 'unproven';
-  const steps = result.steps.length > 0
-    ? result.steps.map((step, index) => `${index + 1}. \`${step.code}\``).join('\n')
-    : 'No recorded steps.';
-  const verification = result.verification
-    ? result.verification.runs
-        .map((run, index) => `- Run ${index + 1}: ${run.kind}${run.line ? ` (line ${run.line})` : ''}`)
-        .join('\n')
-    : '';
-
-  return `## ProvenBug: ${heading}
-
-**Expected:** ${result.expected}
-
-**Actual:** ${result.actual}
-
-### Steps
-${steps}
-
-### Generated test
-\`\`\`ts
-${result.spec.trim()}
-\`\`\`
-
-### Verification
-${verification}${result.fixedBuild ? `\n\n### Fixed build\npasses on fixed build: ${result.fixedBuild.passes ? 'yes' : 'no'}` : ''}
-
-### Stats
-${formatStats(result)}`;
-}
-
 async function postComment(issue: string, result: ReproResult): Promise<void> {
-  const { owner, repo, number } = parseIssueRef(issue);
-  const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues/${number}/comments`, {
-    method: 'POST',
-    headers: { ...githubHeaders(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body: formatComment(result) }),
-  });
-  if (!response.ok) {
-    throw new Error(`GitHub API error (${response.status}): ${await response.text()}`);
-  }
-  const data = (await response.json()) as { html_url?: string };
-  if (data.html_url) console.log(`Posted comment: ${data.html_url}`);
+  const parsed = parseIssueRef(issue);
+  if (!parsed) throw new Error(`Invalid issue reference: ${issue}`);
+  const permission = checkPostPermission(parsed);
+  if (!permission.allowed) throw new Error(permission.reason);
+  const posted = await postGitHubComment(parsed, formatComment(result));
+  if (posted.htmlUrl) console.log(`Posted comment: ${posted.htmlUrl}`);
 }
 
 async function writeArtifacts(dir: string, result: ReproResult): Promise<void> {
@@ -214,7 +133,8 @@ function printResult(result: ReproResult, out?: string): void {
 async function main(): Promise<void> {
   loadDotEnv();
   const args = parseArgs(process.argv.slice(2));
-  const report = args.report ?? (await fetchIssue(args.issue!));
+  const issue = args.issue ? await fetchGitHubIssue(args.issue) : undefined;
+  const report = args.report ?? issue!.report;
   const llm = new LlmClient();
   const result = await runRepro({ url: args.url, report, llm, fixedUrl: args.fixedUrl });
   if (args.out) await writeArtifacts(args.out, result);

@@ -15,9 +15,10 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const fixedUrl = `http://127.0.0.1:${fixedPort}`;
 
 function refFor(snapshot: string, text: string): string {
-  const line = snapshot.split('\n').find((entry) => entry.includes(text));
-  if (!line) throw new Error(`No snapshot line containing ${text}:\n${snapshot}`);
-  const match = line.match(/\[(e\d+)\]/);
+  const lines = snapshot.split('\n');
+  const line = lines.find((entry) => entry.startsWith('[') && entry.includes(text));
+  if (!line) throw new Error(`No snapshot element line containing ${text}:\n${snapshot}`);
+  const match = line.match(/^\[(e\d+)\]/);
   if (!match?.[1]) throw new Error(`No ref on line: ${line}`);
   return match[1];
 }
@@ -305,6 +306,11 @@ describe('demo shop integration', () => {
 
     expect(result.verdict).toBe('not_reproduced');
     expect(result.steps).toHaveLength(3);
+    expect(result.trace.length).toBeGreaterThan(0);
+    expect(result.stats.turns).toBe(result.stats.llmCalls);
+    expect(result.stats.actions).toBe(result.stats.agent.actions);
+    expect(result.trace[0]?.tokens.total).toBeGreaterThan(0);
+    expect(typeof result.trace[0]?.ms).toBe('number');
     const specEvent = events.find((event) => event.type === 'spec') as
       | Extract<ProgressEvent, { type: 'spec' }>
       | undefined;
@@ -327,4 +333,48 @@ describe('demo shop integration', () => {
     expect(repairRequest[repairRequest.length - 1]?.content).toContain('Verification error');
   });
 
+
+  it('repairs once when the test also fails on the fixed build', async () => {
+    const llm = new ScriptedLlm((index, messages) => {
+      const text = lastToolText(messages);
+      switch (index) {
+        case 0:
+          return toolCall('snapshot', {});
+        case 1:
+          return toolCall('click', { ref: refFor(text, 'Add Widget to cart') });
+        case 2:
+          return toolCall('click', { ref: refFor(text, 'Remove Widget from cart') });
+        case 3:
+          return toolCall('conclude_reproduced', {
+            steps: [1, 2],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toHaveText('Total: $99.00')",
+          });
+        case 4:
+          return toolCall('conclude_reproduced', {
+            steps: [1, 2],
+            expected: 'Total is $0.00',
+            actual: 'Total is $5.00',
+            assertion: "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')",
+          });
+        default:
+          throw new Error('unexpected turn');
+      }
+    });
+    const result = await runRepro({
+      url: baseUrl,
+      fixedUrl,
+      report: 'Removing the item leaves the total unchanged',
+      llm,
+    });
+
+    expect(result.verdict).toBe('proven');
+    expect(result.fixedBuild?.passes).toBe(true);
+    expect(result.spec).toContain("toHaveText('Total: $0.00')");
+    expect(result.stats.turns).toBe(5);
+    expect(result.trace).toHaveLength(5);
+    const repairRequest = llm.seen[4]!;
+    expect(repairRequest[repairRequest.length - 1]?.content).toContain('fixed build');
+  });
 });
