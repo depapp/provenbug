@@ -1967,14 +1967,17 @@ function renderInspector(detail) {
   let content = '';
   if (tab === 'browser') {
     let source = '';
+    let caption = '';
     if (row.screenshot) source = row.screenshot;
     else if (row.verificationRow && detail.replayScreenshot) source = detail.replayScreenshot;
     else if (detail.finished || detail.events.some((event) => event.type === 'step' || event.type === 'screenshot')) {
       source = `/api/runs/${encodeURIComponent(detail.id)}/screenshot.png?t=${detail.screenshotVersion}`;
+      if (detail.finished) caption = 'Final browser state (per-step frames are kept only while the run is live)';
     }
     content = `<div class="browser-frame">
       <div class="browser-empty">${icon('image', 'icon-20')}<span>Waiting for a browser screenshot…</span></div>
       ${source ? `<img class="browser-img" src="${esc(source)}" alt="Browser screenshot for ${esc(row.title)}" />` : ''}
+      ${caption ? `<p class="browser-caption">${esc(caption)}</p>` : ''}
     </div>`;
   } else if (tab === 'observation') {
     content = `<pre class="mono-block">${esc(stripAnsi(row.observation || 'No observation recorded.'))}</pre>`;

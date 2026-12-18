@@ -2185,6 +2185,17 @@ body.sidebar-collapsed .sidebar-footer {
   text-align: center;
 }
 
+.browser-caption {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: center;
+}
+
 .mono-block {
   max-height: 280px;
   overflow: auto;
