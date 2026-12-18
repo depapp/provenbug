@@ -400,9 +400,10 @@ function compressOldSnapshots(messages: ChatMessage[]): void {
 }
 
 function parseStepSelection(value: unknown, actionCount: number): number[] {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error('Argument "steps" must be a non-empty array of recorded action numbers');
+  if (!Array.isArray(value)) {
+    throw new Error('Argument "steps" must be an array of recorded action numbers');
   }
+  if (value.length === 0) return [];
   const selected: number[] = [];
   for (const entry of value) {
     if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 1) {

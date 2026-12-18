@@ -237,6 +237,32 @@ describe('runAgent', () => {
     expect(secondError?.content).toContain('web-first');
   });
 
+
+  it('allows an empty steps list when the bug is visible right after page load', async () => {
+    const calls: string[] = [];
+    const llm = new FakeLlm([
+      response([
+        toolCall('conclude_reproduced', {
+          steps: [],
+          expected: 'Total is $0.00',
+          actual: 'Total is $5.00',
+          assertion: "await expect(page.getByTestId('cart-total')).toHaveText('Total: $0.00')",
+        }),
+      ]),
+    ]);
+
+    const result = await runAgent({
+      llm,
+      browser: fakeBrowser(calls),
+      url: 'http://127.0.0.1:4173',
+      report: 'The total is wrong as soon as the page loads',
+    });
+
+    expect(result.reproduced).toBe(true);
+    if (!result.reproduced) throw new Error('expected reproduced');
+    expect(result.selectedSteps).toEqual([]);
+  });
+
   it('rejects action numbers that were not recorded', async () => {
     const calls: string[] = [];
     const llm = new FakeLlm([
