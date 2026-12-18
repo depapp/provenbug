@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { describe, expect, it } from 'vitest';
+import { serializeAction } from '../src/assertion.js';
 import { BrowserSession } from '../src/browser.js';
 
 function refFor(snapshot: string, text: string): string {
@@ -50,7 +51,7 @@ describe('BrowserSession snapshot refs', () => {
       expect(after).toMatch(/added .*button "Second"/);
       expect(refFor(after, 'button "Press me"')).toBe(pressRef);
       expect(secondRef).not.toBe(pressRef);
-      expect(session.steps[1]?.code).toBe("await page.getByRole('button', { name: 'Press me' }).click()");
+      expect(serializeAction(session.steps[1]!)).toBe("await page.getByRole('button', { name: 'Press me' }).click()");
     } finally {
       await session.close();
     }
@@ -153,7 +154,7 @@ document.querySelector('#done').addEventListener('click', () => {
         const snapshot = await session.snapshot();
         const checkboxRef = refFor(snapshot, 'checkbox');
         await session.click(checkboxRef);
-        expect(session.steps[0]?.code).toBe(
+        expect(serializeAction(session.steps[0]!)).toBe(
           "await page.getByRole('listitem').filter({ hasText: 'task one' }).getByRole('checkbox').click()",
         );
       } finally {
@@ -171,7 +172,7 @@ document.querySelector('#done').addEventListener('click', () => {
         const snapshot = await session.snapshot();
         expect(snapshot).toMatch(/textbox "Name".*focused=true/);
         await session.press('Enter');
-        expect(session.steps[0]?.code).toBe(
+        expect(serializeAction(session.steps[0]!)).toBe(
           "await page.getByRole('textbox', { name: 'Name' }).press('Enter')",
         );
       } finally {
@@ -197,7 +198,7 @@ document.querySelector('#done').addEventListener('click', () => {
         const ref = line?.match(/^\[(e\d+)\]/)?.[1];
         if (!ref) throw new Error(`No Save button in snapshot:\n${snapshot}`);
         await session.click(ref);
-        expect(session.steps[0]?.code).toBe(
+        expect(serializeAction(session.steps[0]!)).toBe(
           "await page.getByRole('button', { name: 'Save', exact: true }).click()",
         );
         expect(await session.read()).toContain('saved');
@@ -225,8 +226,8 @@ document.querySelector('#done').addEventListener('click', () => {
         const ref = lines[1]?.match(/^\[(e\d+)\]/)?.[1];
         if (!ref) throw new Error(`No second Delete button in snapshot:\n${snapshot}`);
         await session.click(ref);
-        expect(session.steps[0]?.code).not.toContain('getByRole');
-        expect(session.steps[0]?.code).toContain('nth-of-type(2)');
+        expect(serializeAction(session.steps[0]!)).not.toContain('getByRole');
+        expect(serializeAction(session.steps[0]!)).toContain('nth-of-type(2)');
         expect(await session.read()).toContain('second');
         expect(await session.read()).not.toContain('first');
       } finally {

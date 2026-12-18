@@ -7,14 +7,12 @@ function baseResult(overrides: Partial<ReproResult> = {}): ReproResult {
   const steps: ActionRecord[] = [
     {
       type: 'click',
-      ref: 'e1',
-      code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+      target: [{ method: 'getByRole', args: ['button', { name: 'Add Widget to cart' }] }],
       description: 'Click "Add Widget to cart"',
     },
     {
       type: 'click',
-      ref: 'e2',
-      code: "await page.getByRole('button', { name: 'Remove Widget from cart' }).click()",
+      target: [{ method: 'getByRole', args: ['button', { name: 'Remove Widget from cart' }] }],
       description: 'Click "Remove Widget from cart"',
     },
   ];
@@ -92,13 +90,11 @@ describe('formatComment', () => {
         {
           type: 'goto',
           url: 'http://127.0.0.1:4173',
-          code: "await page.goto('http://127.0.0.1:4173')",
           description: 'Navigate to http://127.0.0.1:4173',
         },
         {
           type: 'click',
-          ref: 'e1',
-          code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+          target: [{ method: 'getByRole', args: ['button', { name: 'Add Widget to cart' }] }],
           description: 'Click "Add Widget to cart"',
         },
       ],

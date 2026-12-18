@@ -63,6 +63,13 @@ export interface StructuredAssertion {
   args: AssertionValue[];
 }
 
+export type StructuredAction =
+  | { type: 'goto'; url: string }
+  | { type: 'click'; target: LocatorCall[] }
+  | { type: 'fill'; target: LocatorCall[]; text: string }
+  | { type: 'select'; target: LocatorCall[]; value: string }
+  | { type: 'press'; key: string; target?: LocatorCall[] };
+
 export interface ParsedAssertion extends StructuredAssertion {
   assertion: string;
 }
@@ -75,11 +82,15 @@ export type AssertionParse =
   | ({ ok: true } & ParsedAssertion)
   | { ok: false; error: string };
 
+export type ActionParse =
+  | { ok: true; action: StructuredAction }
+  | { ok: false; error: string };
+
 function fail(error: string): AssertionParse {
   return { ok: false, error };
 }
 
-function serializeString(value: string): string {
+export function serializeString(value: string): string {
   return `'${value
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
@@ -88,7 +99,7 @@ function serializeString(value: string): string {
     .replace(/\t/g, '\\t')}'`;
 }
 
-function serializeValue(value: AssertionValue): string {
+export function serializeValue(value: AssertionValue): string {
   if (typeof value === 'string') return serializeString(value);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof RegExp) return value.toString();
@@ -112,6 +123,22 @@ export function serializeAssertion(assertion: StructuredAssertion): string {
   const not = assertion.negated ? '.not' : '';
   const args = assertion.args.map(serializeValue).join(', ');
   return `await expect(${serializeTarget(assertion.target)})${not}.${assertion.matcher}(${args})`;
+}
+
+export function serializeAction(action: StructuredAction): string {
+  switch (action.type) {
+    case 'goto':
+      return `await page.goto(${serializeString(action.url)})`;
+    case 'click':
+      return `await ${serializeTarget(action.target)}.click()`;
+    case 'fill':
+      return `await ${serializeTarget(action.target)}.fill(${serializeString(action.text)})`;
+    case 'select':
+      return `await ${serializeTarget(action.target)}.selectOption(${serializeString(action.value)})`;
+    case 'press':
+      if (action.target) return `await ${serializeTarget(action.target)}.press(${serializeString(action.key)})`;
+      return `await page.keyboard.press(${serializeString(action.key)})`;
+  }
 }
 
 class AssertionParser {
@@ -393,6 +420,20 @@ class AssertionParser {
     }
   }
 
+  private parseLocatorMethod(method: string): LocatorCall {
+    if (!ALLOWED_LOCATOR_METHODS.has(method)) {
+      if (VALUE_EXTRACTORS.includes(method)) {
+        throw new Error(`do not extract values with ${method}(); use a web-first assertion on the locator instead`);
+      }
+      throw new Error(
+        `locator method "${method}" is not allowed; allowed methods are ${[...ALLOWED_LOCATOR_METHODS].join(', ')}`,
+      );
+    }
+    this.consumeChar('(');
+    const args = this.parseArguments();
+    return { method, args };
+  }
+
   parseTarget(): 'page' | LocatorCall[] {
     this.skipWhitespace();
     if (this.keywordAtCurrent('await')) {
@@ -410,20 +451,80 @@ class AssertionParser {
     while (this.peek() === '.') {
       this.index++;
       const method = this.readIdentifier();
-      if (!ALLOWED_LOCATOR_METHODS.has(method)) {
-        if (VALUE_EXTRACTORS.includes(method)) {
-          throw new Error(`do not extract values with ${method}(); use a web-first assertion on the locator instead`);
-        }
-        throw new Error(
-          `locator method "${method}" is not allowed; allowed methods are ${[...ALLOWED_LOCATOR_METHODS].join(', ')}`,
-        );
-      }
-      this.consumeChar('(');
-      const args = this.parseArguments();
-      chain.push({ method, args });
+      chain.push(this.parseLocatorMethod(method));
       this.skipWhitespace();
     }
     return chain;
+  }
+
+  parseActionAfterPage(): StructuredAction {
+    this.skipWhitespace();
+    if (this.peek() !== '.') throw new Error('action must call a method on page');
+    this.index++;
+    const first = this.readIdentifier();
+    if (first === 'goto') {
+      this.consumeChar('(');
+      const args = this.parseArguments();
+      this.ensureActionEnd();
+      if (args.length !== 1 || typeof args[0] !== 'string') {
+        throw new Error('page.goto expects a single string URL');
+      }
+      return { type: 'goto', url: args[0] };
+    }
+    if (first === 'keyboard') {
+      this.consumeChar('.');
+      const method = this.readIdentifier();
+      if (method !== 'press') throw new Error(`page.keyboard.${method} is not allowed; only press is supported`);
+      this.consumeChar('(');
+      const args = this.parseArguments();
+      this.ensureActionEnd();
+      if (args.length !== 1 || typeof args[0] !== 'string') {
+        throw new Error('page.keyboard.press expects a single string key');
+      }
+      return { type: 'press', key: args[0] };
+    }
+    const target: LocatorCall[] = [this.parseLocatorMethod(first)];
+    while (true) {
+      this.skipWhitespace();
+      if (this.peek() !== '.') break;
+      this.index++;
+      const method = this.readIdentifier();
+      if (ALLOWED_LOCATOR_METHODS.has(method)) {
+        target.push(this.parseLocatorMethod(method));
+        continue;
+      }
+      this.consumeChar('(');
+      const args = this.parseArguments();
+      this.ensureActionEnd();
+      if (method === 'click') {
+        if (args.length !== 0) throw new Error('click expects no arguments');
+        return { type: 'click', target };
+      }
+      if (method === 'fill') {
+        if (args.length !== 1 || typeof args[0] !== 'string') {
+          throw new Error('fill expects a single string argument');
+        }
+        return { type: 'fill', target, text: args[0] };
+      }
+      if (method === 'selectOption') {
+        if (args.length !== 1 || typeof args[0] !== 'string') {
+          throw new Error('selectOption expects a single string argument');
+        }
+        return { type: 'select', target, value: args[0] };
+      }
+      if (method === 'press') {
+        if (args.length !== 1 || typeof args[0] !== 'string') {
+          throw new Error('press expects a single string argument');
+        }
+        return { type: 'press', target, key: args[0] };
+      }
+      throw new Error(`unsupported action method "${method}"`);
+    }
+    throw new Error('action is missing a method call');
+  }
+
+  private ensureActionEnd(): void {
+    if (!this.atEnd()) throw new Error('action must contain only one statement');
   }
 }
 
@@ -486,12 +587,31 @@ export function parseAssertion(raw: string): AssertionParse {
   }
 }
 
+export function parseAction(raw: string): ActionParse {
+  const code = raw.trim().replace(/;+$/, '').trim();
+  if (!code) return { ok: false, error: 'action must not be empty' };
+  if (code.includes('\n') || code.includes('\r')) {
+    return { ok: false, error: 'action must be a single line' };
+  }
+  try {
+    const parser = new AssertionParser(code);
+    parser.consumeKeyword('await', 'action must be awaited');
+    parser.consumeKeyword('page', 'action must start with page');
+    return { ok: true, action: parser.parseActionAfterPage() };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export function validateAssertion(raw: string): AssertionValidation {
   const parsed = parseAssertion(raw);
   if (!parsed.ok) return parsed;
   return { ok: true, assertion: parsed.assertion };
 }
 
+export function buildLocator(page: Page, target: 'page'): Page;
+export function buildLocator(page: Page, target: LocatorCall[]): Locator;
+export function buildLocator(page: Page, target: 'page' | LocatorCall[]): Page | Locator;
 export function buildLocator(page: Page, target: 'page' | LocatorCall[]): Page | Locator {
   if (target === 'page') return page;
   let current: Page | Locator = page;

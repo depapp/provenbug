@@ -32,13 +32,11 @@ function makeResult(): ReproResult {
       {
         type: 'goto',
         url: 'http://127.0.0.1:4173',
-        code: "await page.goto('http://127.0.0.1:4173')",
         description: 'Navigate to http://127.0.0.1:4173',
       },
       {
         type: 'click',
-        ref: 'e4',
-        code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+        target: [{ method: 'getByRole', args: ['button', { name: 'Add Widget to cart' }] }],
         description: 'Click "Add Widget to cart"',
       },
     ],

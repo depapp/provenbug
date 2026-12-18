@@ -1,5 +1,5 @@
-import { parseAssertion } from './assertion.js';
-import { jsString, type ActionRecord } from './browser.js';
+import { parseAssertion, serializeAction, serializeString } from './assertion.js';
+import type { ActionRecord } from './browser.js';
 
 export interface GenerateSpecOptions {
   steps: ActionRecord[];
@@ -10,7 +10,7 @@ export interface GenerateSpecOptions {
 }
 
 function testTitle(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' ');
+  return serializeString(value.replace(/\r?\n/g, ' '));
 }
 
 export function generateSpec(options: GenerateSpecOptions): string {
@@ -22,22 +22,18 @@ export function generateSpec(options: GenerateSpecOptions): string {
   let steps = options.steps;
   if (!startUrl) {
     const first = steps[0];
-    if (!first || first.type !== 'goto') {
+    if (!first || first.type !== 'goto' || !first.url) {
       throw new Error('generateSpec requires a start URL');
     }
-    const match = /page\.goto\('((?:\\.|[^'])*)'\)/.exec(first.code);
-    if (!first.url && !match?.[1]) {
-      throw new Error('generateSpec requires a start URL');
-    }
-    startUrl = first.url ?? match![1]!.replace(/\\(['\\])/g, '$1');
+    startUrl = first.url;
     steps = steps.slice(1);
   }
   const lines = [
     "import { test, expect } from '@playwright/test';",
     '',
-    `test('${title}', async ({ page }) => {`,
-    `  await page.goto(${jsString(startUrl)})`,
-    ...steps.map((step) => `  ${step.code}`),
+    `test(${title}, async ({ page }) => {`,
+    `  await page.goto(${serializeString(startUrl)})`,
+    ...steps.map((step) => `  ${serializeAction(step)}`),
     `  ${assertion}`,
     '});',
     '',

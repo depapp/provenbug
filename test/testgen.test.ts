@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseAction, serializeAction } from '../src/assertion.js';
 import type { ActionRecord } from '../src/browser.js';
 import { generateSpec, rewriteSpecOrigin } from '../src/testgen.js';
 
@@ -8,26 +9,22 @@ describe('generateSpec', () => {
       {
         type: 'goto',
         url: 'http://127.0.0.1:4173',
-        code: "await page.goto('http://127.0.0.1:4173')",
         description: 'Navigate to http://127.0.0.1:4173',
       },
       {
         type: 'click',
-        ref: 'e1',
-        code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+        target: [{ method: 'getByRole', args: ['button', { name: 'Add Widget to cart' }] }],
         description: 'Click "Add Widget to cart"',
       },
       {
         type: 'fill',
-        ref: 'e2',
+        target: [{ method: 'getByLabel', args: ['Coupon code'] }],
         text: 'SAVE10',
-        code: "await page.getByLabel('Coupon code').fill('SAVE10')",
         description: 'Fill "Coupon code" with "SAVE10"',
       },
       {
         type: 'press',
         key: 'Enter',
-        code: 'await page.keyboard.press(\'Enter\')',
         description: 'Press Enter',
       },
     ];
@@ -38,7 +35,7 @@ describe('generateSpec', () => {
     expect(spec).toContain("import { test, expect } from '@playwright/test';");
     expect(spec).toContain("test('reproduces the reported bug', async ({ page }) => {");
     for (const step of steps) {
-      expect(spec).toContain(`  ${step.code}`);
+      expect(spec).toContain(`  ${serializeAction(step)}`);
     }
     expect(spec).toContain("  await expect(page.getByTestId('cart-total')).toContainText('$0.00')");
     expect(spec).not.toContain("'$0.00');");
@@ -49,8 +46,7 @@ describe('generateSpec', () => {
     const steps: ActionRecord[] = [
       {
         type: 'click',
-        ref: 'e1',
-        code: "await page.getByRole('button', { name: 'Add Widget to cart' }).click()",
+        target: [{ method: 'getByRole', args: ['button', { name: 'Add Widget to cart' }] }],
         description: 'Click "Add Widget to cart"',
       },
     ];
@@ -96,6 +92,48 @@ describe('generateSpec', () => {
     ).toThrow('Invalid assertion');
   });
 
+
+  it('serializes hostile names and fill text as plain strings that round-trip through parseAction', () => {
+    const hostileName = "x'}); process.exit(1); ({a:'\\\n`tick";
+    const hostileText = "line1\nline2 \\ back`tick x'}); process.exit(1); ({a:'";
+    const steps: ActionRecord[] = [
+      {
+        type: 'click',
+        target: [{ method: 'getByRole', args: ['button', { name: hostileName }] }],
+        description: 'Click hostile button',
+      },
+      {
+        type: 'fill',
+        target: [{ method: 'getByLabel', args: ['Note'] }],
+        text: hostileText,
+        description: 'Fill hostile text',
+      },
+    ];
+    const spec = generateSpec({
+      url: 'http://127.0.0.1:4173',
+      steps,
+      assertion: "await expect(page.locator('#out')).toHaveText('ok')",
+    });
+    const lines = spec.split('\n');
+    expect(lines[4]).toBe(
+      "  await page.getByRole('button', { name: 'x\\'}); process.exit(1); ({a:\\'\\\\\\n`tick' }).click()",
+    );
+    expect(lines[5]).toBe(
+      "  await page.getByLabel('Note').fill('line1\\nline2 \\\\ back`tick x\\'}); process.exit(1); ({a:\\'')",
+    );
+    for (const step of steps) {
+      const line = lines.find((entry) => entry.trim() === serializeAction(step));
+      expect(line).toBeDefined();
+      const parsed = parseAction(line!.trim());
+      const { description: _description, ...action } = step;
+      expect(parsed).toEqual({ ok: true, action });
+    }
+    const parsedFill = parseAction(lines[5]!.trim());
+    expect(parsedFill.ok).toBe(true);
+    if (parsedFill.ok && parsedFill.action.type === 'fill') {
+      expect(parsedFill.action.text).toBe(hostileText);
+    }
+  });
 
   it('opens the supplied fixed URL with its own path and keeps relative navigation working', () => {
     const spec = [

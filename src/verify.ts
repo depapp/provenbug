@@ -6,7 +6,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 import { expect as playwrightExpect } from '@playwright/test';
-import { applyAssertion, parseAssertion, serializeTarget, type ParsedAssertion } from './assertion.js';
+import {
+  applyAssertion,
+  buildLocator,
+  parseAction,
+  parseAssertion,
+  serializeTarget,
+  type ParsedAssertion,
+  type StructuredAction,
+} from './assertion.js';
 
 export type FailureKind = 'assertion' | 'broken' | 'earlier' | 'passed' | 'other';
 
@@ -337,6 +345,27 @@ function extractSpecStatements(spec: string): SpecStatement[] {
   return statements;
 }
 
+async function applyAction(page: Page, action: StructuredAction): Promise<void> {
+  switch (action.type) {
+    case 'goto':
+      await page.goto(action.url);
+      return;
+    case 'click':
+      await buildLocator(page, action.target).click();
+      return;
+    case 'fill':
+      await buildLocator(page, action.target).fill(action.text);
+      return;
+    case 'select':
+      await buildLocator(page, action.target).selectOption(action.value);
+      return;
+    case 'press':
+      if (action.target) await buildLocator(page, action.target).press(action.key);
+      else await page.keyboard.press(action.key);
+      return;
+  }
+}
+
 async function replayInProcess(
   spec: string,
   assertion: string,
@@ -377,12 +406,9 @@ async function replayInProcess(
           if (statement.line === assertionLine) {
             await applyAssertion(page, parsed, configuredExpect);
           } else {
-            const run = new Function(
-              'page',
-              'expect',
-              `return (async () => { ${statement.code} })();`,
-            ) as (page: Page, expect: typeof configuredExpect) => Promise<void>;
-            await run(page, configuredExpect);
+            const action = parseAction(statement.code);
+            if (!action.ok) throw new Error(`Invalid action: ${action.error}`);
+            await applyAction(page, action.action);
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

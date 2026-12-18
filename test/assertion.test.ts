@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAssertion, validateAssertion } from '../src/assertion.js';
+import { parseAction, parseAssertion, serializeAction, validateAssertion, type StructuredAction } from '../src/assertion.js';
 
 describe('validateAssertion', () => {
   it('accepts awaited web-first locator assertions', () => {
@@ -139,5 +139,43 @@ describe('validateAssertion', () => {
       "await expect(page.getByTestId('cart-total'))\n  .toContainText('$0.00')",
     );
     expect(result.ok).toBe(false);
+  });
+});
+
+describe('actions', () => {
+  it('round-trips hostile strings through serialization and parsing', () => {
+    const name = "x'}); process.exit(1); ({a:'\\\n`tick";
+    const text = "line1\nline2 \\ back`tick x'}); process.exit(1); ({a:'";
+    const actions: StructuredAction[] = [
+      { type: 'goto', url: 'http://127.0.0.1:4173/?q=1' },
+      { type: 'click', target: [{ method: 'getByRole', args: ['button', { name }] }] },
+      { type: 'fill', target: [{ method: 'getByLabel', args: ['Note'] }], text },
+      { type: 'select', target: [{ method: 'getByLabel', args: ['Choice'] }], value: text },
+      { type: 'press', target: [{ method: 'getByRole', args: ['textbox', { name: 'Note' }] }], key: 'Enter' },
+      { type: 'press', key: 'Tab' },
+    ];
+    for (const action of actions) {
+      const line = serializeAction(action);
+      expect(line).not.toContain('\n');
+      const parsed = parseAction(line);
+      expect(parsed).toEqual({ ok: true, action });
+    }
+  });
+
+  it('rejects code injection attempts in action statements', () => {
+    const attempts = [
+      "await page.locator(process.env.GITHUB_TOKEN).click()",
+      "await page.locator('x' + process.env.GITHUB_TOKEN).click()",
+      "await page.locator(`x`).click()",
+      "await page.locator('x').evaluate(() => process.exit(1))",
+      "await page.getByTestId('x').click((globalThis.__pwned = true))",
+      'await page.goto(process.env.GITHUB_TOKEN)',
+      "await page.keyboard.press('Enter' + process.env.GITHUB_TOKEN)",
+      "await page.locator('x').constructor.constructor('return process')().exit(1)",
+      "await page.getByTestId('x').fill({ a: process.env.GITHUB_TOKEN })",
+    ];
+    for (const attempt of attempts) {
+      expect(parseAction(attempt).ok, attempt).toBe(false);
+    }
   });
 });

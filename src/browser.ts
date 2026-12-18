@@ -1,12 +1,13 @@
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
+import { buildLocator, type LocatorCall } from './assertion.js';
 import { replaySpec, type ReplayOptions, type ReplayResult } from './verify.js';
 
 export type ActionRecord =
-  | { type: 'goto'; url: string; code: string; description: string }
-  | { type: 'click'; ref: string; code: string; description: string }
-  | { type: 'fill'; ref: string; text: string; code: string; description: string }
-  | { type: 'select'; ref: string; value: string; code: string; description: string }
-  | { type: 'press'; key: string; ref?: string; code: string; description: string };
+  | { type: 'goto'; url: string; description: string }
+  | { type: 'click'; target: LocatorCall[]; description: string }
+  | { type: 'fill'; target: LocatorCall[]; text: string; description: string }
+  | { type: 'select'; target: LocatorCall[]; value: string; description: string }
+  | { type: 'press'; key: string; target?: LocatorCall[]; description: string };
 
 export interface ElementScope {
   role: string;
@@ -48,7 +49,7 @@ interface SnapshotPayload {
 interface RefEntry {
   meta: ElementMeta;
   locator: Locator;
-  code: string;
+  target: LocatorCall[];
 }
 
 interface PreviousSnapshot {
@@ -79,14 +80,6 @@ const ROLE_LOCATOR_ROLES = new Set([
   'switch',
 ]);
 
-export function jsString(value: string): string {
-  return `'${value
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n')}'`;
-}
-
 function isFormControl(meta: ElementMeta): boolean {
   return ['input', 'select', 'textarea'].includes(meta.tag);
 }
@@ -95,76 +88,43 @@ function truncate(value: string, max = MAX_NAME_LENGTH): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Locator; code: string }> {
-  const candidates: Array<{ locator: Locator; code: string }> = [];
-  const role = meta.role as Parameters<Page['getByRole']>[0];
+function candidateLocators(page: Page, meta: ElementMeta): Array<{ locator: Locator; target: LocatorCall[] }> {
+  const candidates: Array<{ locator: Locator; target: LocatorCall[] }> = [];
+  const add = (target: LocatorCall[]): void => {
+    candidates.push({ locator: buildLocator(page, target), target });
+  };
 
   if (ROLE_LOCATOR_ROLES.has(meta.role) && meta.name) {
-    candidates.push({
-      locator: page.getByRole(role, { name: meta.name }),
-      code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
-    });
-    candidates.push({
-      locator: page.getByRole(role, { name: meta.name, exact: true }),
-      code: `page.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)}, exact: true })`,
-    });
+    add([{ method: 'getByRole', args: [meta.role, { name: meta.name }] }]);
+    add([{ method: 'getByRole', args: [meta.role, { name: meta.name, exact: true }] }]);
   }
   if (isFormControl(meta) && meta.label) {
-    candidates.push({
-      locator: page.getByLabel(meta.label),
-      code: `page.getByLabel(${jsString(meta.label)})`,
-    });
-    candidates.push({
-      locator: page.getByLabel(meta.label, { exact: true }),
-      code: `page.getByLabel(${jsString(meta.label)}, { exact: true })`,
-    });
+    add([{ method: 'getByLabel', args: [meta.label] }]);
+    add([{ method: 'getByLabel', args: [meta.label, { exact: true }] }]);
   }
   if (isFormControl(meta) && meta.placeholder) {
-    candidates.push({
-      locator: page.getByPlaceholder(meta.placeholder),
-      code: `page.getByPlaceholder(${jsString(meta.placeholder)})`,
-    });
-    candidates.push({
-      locator: page.getByPlaceholder(meta.placeholder, { exact: true }),
-      code: `page.getByPlaceholder(${jsString(meta.placeholder)}, { exact: true })`,
-    });
+    add([{ method: 'getByPlaceholder', args: [meta.placeholder] }]);
+    add([{ method: 'getByPlaceholder', args: [meta.placeholder, { exact: true }] }]);
   }
   if (meta.testId) {
-    candidates.push({
-      locator: page.getByTestId(meta.testId),
-      code: `page.getByTestId(${jsString(meta.testId)})`,
-    });
+    add([{ method: 'getByTestId', args: [meta.testId] }]);
   }
   if (meta.scope && ROLE_LOCATOR_ROLES.has(meta.role)) {
-    const scopedRole = meta.scope.role as Parameters<Page['getByRole']>[0];
-    const baseCode = `page.getByRole(${jsString(meta.scope.role)}).filter({ hasText: ${jsString(meta.scope.text)} })`;
-    const base = () => page.getByRole(scopedRole).filter({ hasText: meta.scope!.text });
+    const base: LocatorCall[] = [
+      { method: 'getByRole', args: [meta.scope.role] },
+      { method: 'filter', args: [{ hasText: meta.scope.text }] },
+    ];
     if (meta.name) {
-      candidates.push({
-        locator: base().getByRole(role, { name: meta.name }),
-        code: `${baseCode}.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)} })`,
-      });
-      candidates.push({
-        locator: base().getByRole(role, { name: meta.name, exact: true }),
-        code: `${baseCode}.getByRole(${jsString(meta.role)}, { name: ${jsString(meta.name)}, exact: true })`,
-      });
+      add([...base, { method: 'getByRole', args: [meta.role, { name: meta.name }] }]);
+      add([...base, { method: 'getByRole', args: [meta.role, { name: meta.name, exact: true }] }]);
     } else {
-      candidates.push({
-        locator: base().getByRole(role),
-        code: `${baseCode}.getByRole(${jsString(meta.role)})`,
-      });
+      add([...base, { method: 'getByRole', args: [meta.role] }]);
     }
   }
   if (!isFormControl(meta) && meta.text) {
-    candidates.push({
-      locator: page.getByText(meta.text, { exact: true }),
-      code: `page.getByText(${jsString(meta.text)}, { exact: true })`,
-    });
+    add([{ method: 'getByText', args: [meta.text, { exact: true }] }]);
   }
-  candidates.push({
-    locator: page.locator(meta.cssPath),
-    code: `page.locator(${jsString(meta.cssPath)})`,
-  });
+  add([{ method: 'locator', args: [meta.cssPath] }]);
   return candidates;
 }
 
@@ -582,7 +542,11 @@ export class BrowserSession {
           for (let index = 0; index < count; index++) {
             const locator = css.nth(index);
             if (await matchesActedOn(locator)) {
-              return { meta, locator, code: `page.locator(${jsString(meta.cssPath)}).nth(${index})` };
+              const target: LocatorCall[] = [
+                { method: 'locator', args: [meta.cssPath] },
+                { method: 'nth', args: [index] },
+              ];
+              return { meta, locator, target };
             }
           }
         } catch {
@@ -658,7 +622,6 @@ export class BrowserSession {
     this.steps.push({
       type: 'goto',
       url,
-      code: `await page.goto(${jsString(url)})`,
       description: `Navigate to ${url}`,
     });
   }
@@ -696,8 +659,7 @@ export class BrowserSession {
         : `Click "${entry.meta.role}"`;
     this.steps.push({
       type: 'click',
-      ref,
-      code: `await ${entry.code}.click()`,
+      target: entry.target,
       description,
     });
   }
@@ -708,9 +670,8 @@ export class BrowserSession {
     const name = entry.meta.label || entry.meta.name || entry.meta.role;
     this.steps.push({
       type: 'fill',
-      ref,
+      target: entry.target,
       text,
-      code: `await ${entry.code}.fill(${jsString(text)})`,
       description: `Fill "${name}" with "${text}"`,
     });
   }
@@ -721,9 +682,8 @@ export class BrowserSession {
     const name = entry.meta.label || entry.meta.name || entry.meta.role;
     this.steps.push({
       type: 'select',
-      ref,
+      target: entry.target,
       value,
-      code: `await ${entry.code}.selectOption(${jsString(value)})`,
       description: `Select "${value}" in "${name}"`,
     });
   }
@@ -745,8 +705,7 @@ export class BrowserSession {
       this.steps.push({
         type: 'press',
         key,
-        ref: entry.meta.ref,
-        code: `await ${entry.code}.press(${jsString(key)})`,
+        target: entry.target,
         description,
       });
       return;
@@ -755,7 +714,6 @@ export class BrowserSession {
     this.steps.push({
       type: 'press',
       key,
-      code: `await page.keyboard.press(${jsString(key)})`,
       description: `Press ${key}`,
     });
   }

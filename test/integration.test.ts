@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseAction } from '../src/assertion.js';
 import { BrowserSession, type ActionRecord } from '../src/browser.js';
 import type { ChatMessage, ChatResult, Llm, ToolCall, ToolDef } from '../src/llm.js';
 import { runRepro, type ProgressEvent } from '../src/run.js';
@@ -40,7 +42,10 @@ async function waitForServer(url: string): Promise<void> {
 }
 
 function step(type: ActionRecord['type'], code: string): ActionRecord {
-  return { type, code } as ActionRecord;
+  const parsed = parseAction(code);
+  if (!parsed.ok) throw new Error(`Invalid test step ${code}: ${parsed.error}`);
+  if (parsed.action.type !== type) throw new Error(`Expected step type ${type}, got ${parsed.action.type}`);
+  return { ...parsed.action, description: code } as ActionRecord;
 }
 
 function toolCall(name: string, args: Record<string, unknown>, id = `call-${name}`): ToolCall {
@@ -139,7 +144,7 @@ describe('demo shop integration', () => {
         session.steps.some(
           (step) =>
             step.type === 'fill' &&
-            step.code.includes("getByRole('textbox', { name: 'Quantity for Widget' })"),
+            JSON.stringify(step.target).includes('Quantity for Widget'),
         ),
       ).toBe(true);
     } finally {
@@ -265,6 +270,58 @@ describe('demo shop integration', () => {
       expect(verification.runs[0]?.kind).toBe('assertion');
     } finally {
       await rm(consumerCwd, { recursive: true, force: true });
+    }
+  });
+
+  it('replays hostile locator names and fill text as plain strings without executing them', async () => {
+    const hostileName = "x'}); process.exit(1); ({a:'\\`";
+    const hostileText = "line1\nline2 \\ back`tick x'}); process.exit(1); ({a:'";
+    const html = `<!doctype html><title>Hostile</title>
+<label for="note">Note</label>
+<textarea id="note"></textarea>
+<button id="apply">Apply</button>
+<p id="out">idle</p>
+<script>
+const hostileName = ${JSON.stringify(hostileName)};
+const expected = ${JSON.stringify(hostileText)};
+const button = document.getElementById('apply');
+button.setAttribute('aria-label', hostileName);
+button.addEventListener('click', () => {
+  document.getElementById('out').textContent = document.getElementById('note').value === expected ? 'exact' : 'wrong';
+});
+</script>`;
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(html);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no address');
+    const url = `http://127.0.0.1:${address.port}`;
+    try {
+      const session = await BrowserSession.launch();
+      try {
+        await session.open(url);
+        const snapshot = await session.snapshot();
+        const noteRef = refFor(snapshot, 'textbox "Note"');
+        const buttonRef = refFor(snapshot, 'button');
+        await session.fill(noteRef, hostileText);
+        await session.click(buttonRef);
+        expect(session.steps).toHaveLength(2);
+        const assertion = "await expect(page.locator('#out')).toHaveText('wrong')";
+        const spec = generateSpec({ url, steps: session.steps, assertion });
+        expect(spec.split('\n').every((line) => line.length < 400)).toBe(true);
+        expect(spec).toContain('\\nline2');
+        const replay = await replaySpec(spec, assertion);
+        expect(replay.ok).toBe(true);
+        expect(replay.outcome.kind).toBe('assertion');
+        expect(replay.outcome.message).toContain('exact');
+      } finally {
+        await session.close();
+      }
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
