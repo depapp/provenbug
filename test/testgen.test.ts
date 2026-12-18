@@ -96,6 +96,38 @@ describe('generateSpec', () => {
     ).toThrow('Invalid assertion');
   });
 
+
+  it('opens the supplied fixed URL with its own path and keeps relative navigation working', () => {
+    const spec = [
+      "await page.goto('http://127.0.0.1:4173/buggy/path')",
+      "await page.goto('/relative')",
+      "await page.goto('http://127.0.0.1:4173/other')",
+    ].join('\n');
+    expect(
+      rewriteSpecOrigin(
+        spec,
+        'http://127.0.0.1:4173/buggy/path',
+        'http://127.0.0.1:4174/fixed/path',
+      ),
+    ).toBe(
+      [
+        "await page.goto('http://127.0.0.1:4174/fixed/path')",
+        "await page.goto('/relative')",
+        "await page.goto('http://127.0.0.1:4174/other')",
+      ].join('\n'),
+    );
+  });
+
+  it('replaces an exact origin start URL with a fixed URL that has a path', () => {
+    expect(
+      rewriteSpecOrigin(
+        "await page.goto('http://127.0.0.1:4173')",
+        'http://127.0.0.1:4173',
+        'http://127.0.0.1:4174/fixed',
+      ),
+    ).toBe("await page.goto('http://127.0.0.1:4174/fixed')");
+  });
+
   it('rewrites the origin of URLs in a spec', () => {
     const spec = "await page.goto('http://127.0.0.1:4173/cart?x=1')";
     expect(rewriteSpecOrigin(spec, 'http://127.0.0.1:4173', 'http://127.0.0.1:4174')).toBe(

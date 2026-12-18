@@ -48,5 +48,8 @@ export function generateSpec(options: GenerateSpecOptions): string {
 export function rewriteSpecOrigin(spec: string, fromUrl: string, toUrl: string): string {
   const fromOrigin = new URL(fromUrl).origin;
   const toOrigin = new URL(toUrl).origin;
-  return spec.split(fromOrigin).join(toOrigin);
+  const escapedFromUrl = fromUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactUrl = new RegExp(`${escapedFromUrl}(?=['"\`])`, 'g');
+  const withFixedUrl = spec.replace(exactUrl, () => toUrl);
+  return withFixedUrl.split(fromOrigin).join(toOrigin);
 }
