@@ -173,6 +173,32 @@ describe('generateSpec', () => {
     );
   });
 
+  it('rewrites URLs whose origin normalizes to the start URL origin', () => {
+    const spec = [
+      "await page.goto('http://example.test:80/shop/cart?next=http://example.test/help#total')",
+      "await expect(page).toHaveURL('http://EXAMPLE.TEST:80/shop/cart?next=http://example.test/help#total')",
+    ].join('\n');
+    expect(rewriteSpecOrigin(spec, 'http://example.test/shop', 'https://fixed.test/fixed')).toBe(
+      [
+        "await page.goto('https://fixed.test/shop/cart?next=http://example.test/help#total')",
+        "await expect(page).toHaveURL('https://fixed.test/shop/cart?next=http://example.test/help#total')",
+      ].join('\n'),
+    );
+  });
+
+  it('does not rewrite origins nested inside query-string values', () => {
+    const spec = [
+      "await page.goto('http://127.0.0.1:4173/redirect?to=http://127.0.0.1:4173/help')",
+      "await expect(page).toHaveURL('http://127.0.0.1:4173/redirect?to=http://127.0.0.1:4173/help')",
+    ].join('\n');
+    expect(rewriteSpecOrigin(spec, 'http://127.0.0.1:4173', 'http://127.0.0.1:4174')).toBe(
+      [
+        "await page.goto('http://127.0.0.1:4174/redirect?to=http://127.0.0.1:4173/help')",
+        "await expect(page).toHaveURL('http://127.0.0.1:4174/redirect?to=http://127.0.0.1:4173/help')",
+      ].join('\n'),
+    );
+  });
+
   it('rewrites only goto URLs and toHaveURL string arguments', () => {
     const spec = [
       "test('http://127.0.0.1:4173 title', async ({ page }) => {",

@@ -56,14 +56,14 @@ function rewriteOriginUrl(
 ): string {
   if (url === fromUrl) return toUrl;
   if (url === fromOrigin) return toOrigin;
-  if (
-    url.startsWith(`${fromOrigin}/`) ||
-    url.startsWith(`${fromOrigin}?`) ||
-    url.startsWith(`${fromOrigin}#`)
-  ) {
-    return `${toOrigin}${url.slice(fromOrigin.length)}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
   }
-  return url;
+  if (parsed.origin !== fromOrigin) return url;
+  return `${toOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 function rewriteLine(
