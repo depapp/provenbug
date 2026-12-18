@@ -1,5 +1,6 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { formatComment } from './comment.js';
 import { checkPostPermission, fetchGitHubIssue, parseIssueRef, postGitHubComment } from './github.js';
 import { LlmClient, loadDotEnv } from './llm.js';
@@ -101,15 +102,19 @@ async function postComment(issue: string, result: ReproResult): Promise<void> {
   if (posted.htmlUrl) console.log(`Posted comment: ${posted.htmlUrl}`);
 }
 
-async function writeArtifacts(dir: string, result: ReproResult): Promise<void> {
+export async function writeArtifacts(dir: string, result: ReproResult): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8');
   if (result.spec) {
     await writeFile(path.join(dir, 'repro.spec.ts'), result.spec, 'utf8');
+  } else {
+    await rm(path.join(dir, 'repro.spec.ts'), { force: true });
   }
   const prefix = 'data:image/png;base64,';
   if (result.screenshot.startsWith(prefix)) {
     await writeFile(path.join(dir, 'screenshot.png'), Buffer.from(result.screenshot.slice(prefix.length), 'base64'));
+  } else {
+    await rm(path.join(dir, 'screenshot.png'), { force: true });
   }
 }
 
@@ -130,7 +135,7 @@ function printResult(result: ReproResult, out?: string): void {
   if (out) console.log(`Artifacts written to ${out}`);
 }
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   loadDotEnv();
   const args = parseArgs(process.argv.slice(2));
   const issue = args.issue ? await fetchGitHubIssue(args.issue) : undefined;
@@ -142,7 +147,13 @@ async function main(): Promise<void> {
   printResult(result, args.out);
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+const isMain =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}
