@@ -174,6 +174,10 @@ npm run typecheck # tsc --noEmit
 
 `action.yml` is a composite GitHub Action and `.github/workflows/provenbug.yml` shows it running when an issue gets the `repro` label; `.github/workflows/ci.yml` runs typecheck and tests on push and pull requests.
 
+## Author
+
+Built by [Depa Panjie Purnama](https://github.com/depapp) for the Fireworks Ultra-fast Buildathon.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
