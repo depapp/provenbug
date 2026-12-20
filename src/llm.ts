@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 
 export interface ToolCall {
@@ -115,7 +116,7 @@ export class LlmClient implements Llm {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.maxRetries = options.maxRetries ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 500;
-    this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 
   async chat(messages: ChatMessage[], tools: ToolDef[], options: ChatOptions = {}): Promise<ChatResult> {
@@ -123,15 +124,19 @@ export class LlmClient implements Llm {
       throw new Error('FIREWORKS_API_KEY is required to call the model');
     }
 
-    const body = JSON.stringify({
+    const payload = {
       model: this.model,
       messages,
       tools,
       tool_choice: options.toolChoice ?? 'auto',
       temperature: 0,
-    });
+    };
+    // A stalled request keeps stalling when resent unchanged, because the same prompt is routed
+    // to the same replica. A fresh `user` value after a failed attempt gets it routed elsewhere.
+    let retryUser: string | undefined;
 
     for (let attempt = 0; ; attempt++) {
+      const body = JSON.stringify(retryUser ? { ...payload, user: retryUser } : payload);
       const started = Date.now();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -149,6 +154,7 @@ export class LlmClient implements Llm {
       } catch (error) {
         clearTimeout(timer);
         if (attempt < this.maxRetries) {
+          retryUser = `provenbug-retry-${randomUUID()}`;
           await sleep(this.retryDelayMs * 2 ** attempt);
           continue;
         }
