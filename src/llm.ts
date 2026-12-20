@@ -115,7 +115,7 @@ export class LlmClient implements Llm {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.maxRetries = options.maxRetries ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 500;
-    this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.timeoutMs = options.timeoutMs ?? 20_000;
   }
 
   async chat(messages: ChatMessage[], tools: ToolDef[], options: ChatOptions = {}): Promise<ChatResult> {
